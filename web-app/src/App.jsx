@@ -396,7 +396,7 @@ export default function App() {
         engine.resetMotionBackground();
         setRunning(true);
 
-        const ctx = canvasEl.getContext("2d", { alpha: false, desynchronized: true });
+        const ctx = canvasEl.getContext("2d");
         let lastVideoTime = -1;
         let prevPerf = performance.now();
         let fpsSmooth = 0;

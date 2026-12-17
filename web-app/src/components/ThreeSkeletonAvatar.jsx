@@ -184,7 +184,7 @@ export function ThreeSkeletonAvatar({ poseWorldRef, mirrorRef }) {
 
       renderer.render(scene, camera);
     };
-    animate();
+    rafId = requestAnimationFrame(animate);
 
     return () => {
       cancelAnimationFrame(rafId);

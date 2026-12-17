@@ -257,19 +257,14 @@ export class VisionEngine {
     ctx.drawImage(videoEl, cropX, cropY, cropW, cropH, 0, 0, w, h);
     ctx.restore();
 
-    // 2) 'all' modunda FPS'i 2 katına çıkarmak için Vücut ve El modellerini sırayla (interleaved)
-    // çalıştırıp önbellekten her karede kesintisiz çiziyoruz; tekli modlarda her karede çalışır.
-    const runPoseNow = mode === "pose" || (mode === "all" && this.frameCounter % 2 === 0);
-    const runHandNow = mode === "hand" || (mode === "all" && this.frameCounter % 2 === 1);
-    const runMotionNow = mode === "motion" || (mode === "all" && this.frameCounter % 2 === 0);
-
-    if (runPoseNow) {
+    // 2) Seçili modları her karede senkron çalıştır (sıfır ayrışma / sıfır titreme)
+    if (mode === "all" || mode === "pose") {
       this._detectPose(videoEl, tsMs, nowSec, nowPerf, opts, callbacks);
     }
-    if (runHandNow) {
+    if (mode === "all" || mode === "hand") {
       this._detectHands(videoEl, tsMs, nowSec, nowPerf, w, h, opts, callbacks);
     }
-    if (runMotionNow) {
+    if (mode === "all" || mode === "motion") {
       this._detectMotion(videoEl, w, h, nowPerf, opts, mode === "motion" || roiRect !== null, callbacks);
     }
 
@@ -624,7 +619,7 @@ export class VisionEngine {
       for (let i = 0; i < result.landmarks.length; i++) {
         const rawLms = result.landmarks[i];
         const rawSide = result.handednesses?.[i]?.[0]?.categoryName || "Right";
-        const sideTr = rawSide === "Right" ? "Sol El" : "Sağ El";
+        const sideTr = rawSide === "Right" ? "Sağ El" : "Sol El";
         seenSides.add(sideTr);
 
         const sm = this.handSmoothers[sideTr].update(rawLms, nowSec, nowPerf);
