@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Canlı Hareket &amp; Jest Algılama Sistemi</title>
+  <meta name="description" content="Tarayıcı içinde gerçek zamanlı vücut pozu, el jestleri ve genel hareket algılama sistemi." />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Üst Başlık ve Mod Sekmeleri -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" id="statusDot"></span>
+        <div>
+          <h1>Hareket &amp; Jest Algılama</h1>
+          <p class="subtitle">Tarayıcı İçi Gerçek Zamanlı Bilgisayarlı Görü</p>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" role="tablist" aria-label="Algılama Modları">
+        <button class="tab active" data-mode="all" role="tab" aria-selected="true">1: Hepsi</button>
+        <button class="tab" data-mode="pose" role="tab" aria-selected="false">2: Vücut</button>
+        <button class="tab" data-mode="hand" role="tab" aria-selected="false">3: El Jestleri</button>
+        <button class="tab" data-mode="motion" role="tab" aria-selected="false">4: Genel Hareket</button>
+      </nav>
+
+      <div class="metrics">
+        <span class="pill" id="fpsPill">FPS: --</span>
+        <span class="pill" id="delegatePill">Motor: Hazır</span>
+      </div>
+    </header>
+
+    <!-- HTTPS Uyarısı (Sadece güvensiz HTTP üzerinden açılırsa görünür) -->
+    <div class="alert-banner hidden" id="httpsWarning">
+      <strong>SSL (HTTPS) Gerekli:</strong> Tarayıcılar kamera erişimi için güvenli bağlantı (<code>https://</code>) ister.
+      Lütfen cPanel'den SSL/AutoSSL'i aktif edip siteyi <code>https://</code> ile açın.
+    </div>
+
+    <!-- Ana İçerik -->
+    <main class="workspace">
+      <!-- Sol: Canlı Kamera Sahnesi -->
+      <section class="stage-card" id="stageCard">
+        <div class="stage-wrap">
+          <video id="webcam" autoplay playsinline muted></video>
+          <canvas id="overlay"></canvas>
+
+          <!-- Başlangıç / Yükleme Ekranı -->
+          <div class="stage-placeholder" id="placeholder">
+            <div class="placeholder-inner">
+              <div class="cam-icon">🎥</div>
+              <h2 id="placeholderTitle">Kamerayı Başlatmaya Hazır</h2>
+              <p id="placeholderText">
+                Vücut pozu, el jestleri, parmak sayma ve hareket takibi tamamen kendi cihazınızda çalışır.
+                Görüntünüz hiçbir sunucuya gönderilmez.
+              </p>
+              <button class="btn btn-primary btn-lg" id="startBtn">Kamerayı Başlat</button>
+              <div class="loader hidden" id="loader">
+                <div class="spinner"></div>
+                <span id="loaderText">Yapay zeka modelleri yükleniyor...</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Toast Bildirimi -->
+          <div class="toast hidden" id="toast"></div>
+        </div>
+
+        <!-- Alt Kontrol Çubuğu -->
+        <div class="controls-bar">
+          <div class="controls-group">
+            <button class="btn btn-primary" id="toggleCamBtn">Başlat</button>
+            <button class="btn" id="flipCamBtn" title="Ön / Arka Kamera Değiştir">Kamera Çevir</button>
+            <button class="btn active-toggle" id="mirrorBtn" title="Ayna Görüntüsü (M)">Ayna: Açık</button>
+          </div>
+          <div class="controls-group">
+            <button class="btn" id="snapshotBtn" title="Ekran Görüntüsü İndir (S)">Fotoğraf İndir</button>
+            <button class="btn" id="resetBtn" title="Sayaç ve Geçmişi Sıfırla (C)">Sıfırla</button>
+            <button class="btn" id="calibrateBtn" title="Genel Hareket Arka Planını Kalibre Et (R)">Kalibre Et</button>
+            <button class="btn" id="fullscreenBtn" title="Tam Ekran">Tam Ekran</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sağ: Canlı HUD Bilgi Paneli -->
+      <aside class="hud-panel">
+        <!-- Vücut Pozu Kartı -->
+        <div class="hud-card" id="poseCard">
+          <div class="card-head">
+            <h3>Vücut Pozu &amp; Hareket</h3>
+            <span class="badge" id="poseStatusBadge">Bekleniyor</span>
+          </div>
+          <div class="primary-value" id="poseActionText">Kişi bekleniyor...</div>
+          <div class="sub-stats">
+            <div class="stat-box">
+              <span class="stat-label">Squat Sayacı</span>
+              <strong class="stat-num" id="squatCount">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Omuz Eğimi</span>
+              <strong class="stat-num" id="tiltAngle">0°</strong>
+            </div>
+          </div>
+        </div>
+
+        <!-- El & Parmak Jestleri Kartı -->
+        <div class="hud-card" id="handCard">
+          <div class="card-head">
+            <h3>El &amp; Parmak Jestleri</h3>
+            <span class="badge" id="fingerBadge">0 Parmak</span>
+          </div>
+          <div class="hands-list" id="handsList">
+            <div class="muted">El görünmüyor</div>
+          </div>
+          <div class="swipe-pill hidden" id="swipePill"></div>
+        </div>
+
+        <!-- Genel Hareket Kartı -->
+        <div class="hud-card" id="motionCard">
+          <div class="card-head">
+            <h3>Genel Hareket</h3>
+            <span class="badge" id="motionPctBadge">%0</span>
+          </div>
+          <div class="primary-value small" id="motionDirectionText">Sabit</div>
+          <div class="progress-track">
+            <div class="progress-fill" id="motionBar"></div>
+          </div>
+          <div class="slider-row">
+            <label for="sensitivityRange">Hassasiyet: <strong id="sensitivityVal">5</strong>/10</label>
+            <input type="range" id="sensitivityRange" min="1" max="10" value="5" />
+          </div>
+        </div>
+
+        <!-- Son Hareketler Günlüğü -->
+        <div class="hud-card log-card">
+          <div class="card-head">
+            <h3>Son Hareketler</h3>
+            <button class="link-btn" id="clearLogBtn">Temizle</button>
+          </div>
+          <ul class="event-log" id="eventLog">
+            <li class="muted">Henüz hareket kaydedilmedi</li>
+          </ul>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <span>🔒 Gizlilik: Kamera görüntünüz yalnızca kendi tarayıcınızda işlenir, hiçbir sunucuya gönderilmez.</span>
+      <span class="shortcuts-hint">Kısayollar: [1-4 / Tab] Mod • [M] Ayna • [S] Fotoğraf • [C] Sıfırla • [R] Kalibre</span>
+    </footer>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

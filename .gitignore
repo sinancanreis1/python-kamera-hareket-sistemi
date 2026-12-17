@@ -10,8 +10,9 @@ env/
 models/*.task
 models/*.tmp
 
-# Alınan ekran görüntüleri
+# Alınan ekran görüntüleri ve paketler
 captures/
+cpanel-yukle.zip
 
 # IDE / OS
 .vscode/

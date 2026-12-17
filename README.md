@@ -47,12 +47,24 @@ python main.py --camera 0 --width 1280 --height 720 --mode all
 ## Proje Yapısı
 
 ```text
-├── main.py                      # Ana kamera döngüsü ve kısayol yönetimi
+├── main.py                      # Masaüstü (Python) kamera uygulaması
 ├── requirements.txt             # Gerekli Python kütüphaneleri
-└── detectors/
-    ├── pose_detector.py         # Vücut pozu, hareket ve squat sayacı
-    ├── hand_detector.py         # Çift el jesti, parmak sayma ve kaydırma algılama
-    ├── motion_detector.py       # MOG2 tabanlı genel hareket algılama
-    ├── hud.py                   # Pillow destekli canlı Türkçe HUD arayüzü
-    └── model_manager.py         # MediaPipe model indirici ve Unicode yol yöneticisi
+├── detectors/
+│   ├── pose_detector.py         # Vücut pozu, hareket ve squat sayacı
+│   ├── hand_detector.py         # Çift el jesti, parmak sayma ve kaydırma algılama
+│   ├── motion_detector.py       # MOG2 tabanlı genel hareket algılama
+│   ├── hud.py                   # Pillow destekli canlı Türkçe HUD arayüzü
+│   └── model_manager.py         # MediaPipe model indirici ve Unicode yol yöneticisi
+└── web/                         # cPanel / statik sunucu için tarayıcı içi web sürümü
+    ├── index.html
+    ├── style.css
+    ├── app.js
+    └── .htaccess                # Otomatik HTTPS yönlendirme ve güvenlik başlıkları
 ```
+
+## Web / cPanel Kurulumu
+
+`web/` klasörü tamamen istemci tarafında (MediaPipe WebAssembly) çalışır; sunucuda Python kurulumu gerektirmez ve CPU tüketmez.
+
+1. `web/` içindeki dosyaları (`index.html`, `style.css`, `app.js`, `.htaccess`) cPanel **Dosya Yöneticisi** üzerinden `public_html/` (veya `public_html/hareket/`) dizinine yükleyin.
+2. Tarayıcıların kamera izni vermesi için alan adınızda **SSL (HTTPS)** aktif olmalıdır (`.htaccess` otomatik HTTPS yönlendirmesi yapar).
