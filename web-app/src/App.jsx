@@ -35,7 +35,6 @@ import { Badge } from "@/components/ui/badge";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ThreeBackdrop } from "@/components/ThreeBackdrop";
-import { ThreeSkeletonAvatar } from "@/components/ThreeSkeletonAvatar";
 import { EXERCISES, MODE_ORDER, MODE_TITLES, VisionEngine } from "@/lib/visionEngine";
 import { SMOOTHING_PRESETS } from "@/lib/smoothing";
 import { ensureAudioCtx, playShutterSound, playTone, speakTr } from "@/lib/audio";
@@ -86,8 +85,7 @@ export default function App() {
   const recordedChunksRef = useRef([]);
   const recIntervalRef = useRef(null);
 
-  // 3B bileşenler için yüksek frekanslı referanslar (React re-render maliyeti sıfır)
-  const poseWorldRef = useRef(null);
+  // Yüksek frekanslı referanslar (React re-render maliyeti sıfır)
   const motionIntensityRef = useRef(0);
   const mirrorRef = useRef(true);
   const runningRef = useRef(false);
@@ -361,7 +359,6 @@ export default function App() {
       streamRef.current = null;
     }
     if (videoRef.current) videoRef.current.srcObject = null;
-    poseWorldRef.current = null;
     motionIntensityRef.current = 0;
     runningRef.current = false;
     setRunning(false);
@@ -487,7 +484,6 @@ export default function App() {
             callbacks
           );
 
-          poseWorldRef.current = telemetry.poseWorld;
           if (telemetry.motion) {
             motionIntensityRef.current = telemetry.motion.intensity;
           }
@@ -806,7 +802,7 @@ export default function App() {
                         </h2>
                         <p className="text-sm text-muted-foreground leading-relaxed">
                           {errorMsg ||
-                            "Canlı vücut iskeleti, 3B hologram, el jestleriyle fotoğraf/video kontrolü ve güvenlik bölgesi takibi — tamamen kendi cihazınızda, yüksek hızda çalışır."}
+                            "Canlı vücut iskeleti, duruş analizi, el jestleriyle fotoğraf/video kontrolü, güvenlik bölgesi ve spor koçu — tamamen kendi cihazınızda, yüksek hızda çalışır."}
                         </p>
                       </div>
 
@@ -1078,31 +1074,9 @@ export default function App() {
             </div>
           </motion.section>
 
-          {/* Sağ: Canlı HUD & 3B Three.js Hologram Paneli */}
+          {/* Sağ: Canlı HUD Paneli */}
           <aside className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-1 gap-3.5">
-            {/* 1. Canlı Three.js 3B Hologram İskelet */}
-            <motion.div
-              initial={{ opacity: 0, x: 16 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: 0.4, delay: 0.08 }}
-            >
-              <Card>
-                <CardHeader>
-                  <CardTitle>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    3B Hologram İskelet
-                  </CardTitle>
-                  <Badge variant={poseHud.detected ? "active" : "default"}>
-                    {poseHud.detected ? "Canlı 3B" : "Bekleme"}
-                  </Badge>
-                </CardHeader>
-                <CardContent>
-                  <ThreeSkeletonAvatar poseWorldRef={poseWorldRef} mirrorRef={mirrorRef} />
-                </CardContent>
-              </Card>
-            </motion.div>
-
-            {/* 2. SPOR MODU ÖZEL PANELİ (Sadece 5: Spor seçiliyken görünür) */}
+            {/* SPOR MODU ÖZEL PANELİ (Sadece 5: Spor seçiliyken görünür) */}
             {mode === "sport" ? (
               <motion.div
                 key="sport-panel"
