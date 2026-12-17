@@ -409,7 +409,7 @@ export default function App() {
         const callbacks = {
           onEvent: (lbl) => pushEvent(lbl),
           onPhotoGesture: () => {
-            showToast("Zafer jesti: 3 sn geri sayımlı fotoğraf!");
+            showToast("OK jesti: 3 sn geri sayımlı fotoğraf!");
             startTimedSnapshot(3);
           },
           onRecordGesture: () => {
@@ -417,7 +417,7 @@ export default function App() {
               stopRecording();
             } else {
               startRecording();
-              showToast("Kayıt jesti: Video kaydı başladı!");
+              showToast("Açık el jesti: Video kaydı başladı!");
             }
           },
           onSwipeMode: (delta) => {
@@ -1032,7 +1032,7 @@ export default function App() {
               <div className="flex items-center justify-between md:justify-end gap-3">
                 <span className="text-muted-foreground flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-teal-400" />
-                  Jestle Kontrol (✌ Foto • 👌/👍 Video • ⇄ Mod)
+                  Jestle Kontrol (👌 Foto • ✋ Video • ⇄ Mod)
                 </span>
                 <Switch
                   checked={gestureControl}

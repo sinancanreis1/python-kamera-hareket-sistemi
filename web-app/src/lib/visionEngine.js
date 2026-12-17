@@ -621,15 +621,15 @@ export class VisionEngine {
         }
 
         // Eller serbest komut algılama:
-        // ✌ Zafer İşareti -> Fotoğraf | 👌 Tamam (OK) veya 👍 Başparmak Yukarı -> Video Kaydı
+        // 👌 Tamam (OK) İşareti -> Fotoğraf | ✋ Açık El -> Video Kaydı
         if (!commandCandidate) {
-          if (topG && topG.categoryName === "Victory" && topG.score >= 0.55) {
+          if (okSign) {
             commandCandidate = "photo";
             commandAnchor = {
               x: this.toScreenX(lms[9].x, w, opts.mirror, opts.zoom),
               y: this.toScreenY(lms[9].y, h, opts.zoom),
             };
-          } else if (okSign || (topG && topG.categoryName === "Thumbs_Up" && topG.score >= 0.55)) {
+          } else if (topG && topG.categoryName === "Open_Palm" && topG.score >= 0.58) {
             commandCandidate = "record";
             commandAnchor = {
               x: this.toScreenX(lms[9].x, w, opts.mirror, opts.zoom),
