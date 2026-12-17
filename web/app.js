@@ -2,15 +2,19 @@ import {
   FilesetResolver,
   PoseLandmarker,
   GestureRecognizer,
-} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/vision_bundle.mjs";
 
-const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm";
-const POSE_MODEL_URL =
+// Sabitlenmiş MediaPipe 1.4.0 sürümü (tedarik zinciri güvenliği için)
+const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm";
+
+// Modeller önce kendi cPanel sunucundan (./models/), yoksa resmi Google CDN'den yüklenir
+const LOCAL_POSE_MODEL = "./models/pose_landmarker_lite.task";
+const LOCAL_GESTURE_MODEL = "./models/gesture_recognizer.task";
+const FALLBACK_POSE_MODEL =
   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
-const GESTURE_MODEL_URL =
+const FALLBACK_GESTURE_MODEL =
   "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task";
 
-// BlazePose iskelet bağlantıları
 const POSE_CONNECTIONS = [
   [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
   [11, 23], [12, 24], [23, 24],
@@ -20,7 +24,6 @@ const POSE_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [0, 4], [4, 5], [5, 6],
 ];
 
-// 21 noktalı el iskeleti bağlantıları
 const HAND_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4],
   [0, 5], [5, 6], [6, 7], [7, 8],
@@ -52,10 +55,18 @@ const videoEl = document.getElementById("webcam");
 const canvasEl = document.getElementById("overlay");
 const ctx = canvasEl.getContext("2d");
 
+const stageCard = document.getElementById("stageCard");
+const stageWrap = document.getElementById("stageWrap");
 const statusDot = document.getElementById("statusDot");
 const fpsPill = document.getElementById("fpsPill");
 const delegatePill = document.getElementById("delegatePill");
 const httpsWarning = document.getElementById("httpsWarning");
+
+const recBadge = document.getElementById("recBadge");
+const recTimerEl = document.getElementById("recTimer");
+const roiBanner = document.getElementById("roiBanner");
+const countdownOverlay = document.getElementById("countdownOverlay");
+const flashOverlay = document.getElementById("flashOverlay");
 
 const placeholder = document.getElementById("placeholder");
 const placeholderTitle = document.getElementById("placeholderTitle");
@@ -66,13 +77,28 @@ const loaderText = document.getElementById("loaderText");
 const toastEl = document.getElementById("toast");
 
 const toggleCamBtn = document.getElementById("toggleCamBtn");
+const recordBtn = document.getElementById("recordBtn");
+const snapshotBtn = document.getElementById("snapshotBtn");
+const timerPhotoBtn = document.getElementById("timerPhotoBtn");
 const flipCamBtn = document.getElementById("flipCamBtn");
 const mirrorBtn = document.getElementById("mirrorBtn");
-const snapshotBtn = document.getElementById("snapshotBtn");
+const skeletonBtn = document.getElementById("skeletonBtn");
+const fullscreenBtn = document.getElementById("fullscreenBtn");
+
+const cameraSelect = document.getElementById("cameraSelect");
+const resolutionSelect = document.getElementById("resolutionSelect");
+const gestureCtrlBtn = document.getElementById("gestureCtrlBtn");
+const roiBtn = document.getElementById("roiBtn");
+const clearRoiBtn = document.getElementById("clearRoiBtn");
+const alarmBtn = document.getElementById("alarmBtn");
+const voiceBtn = document.getElementById("voiceBtn");
 const resetBtn = document.getElementById("resetBtn");
 const calibrateBtn = document.getElementById("calibrateBtn");
-const fullscreenBtn = document.getElementById("fullscreenBtn");
-const stageCard = document.getElementById("stageCard");
+
+const zoomRange = document.getElementById("zoomRange");
+const zoomVal = document.getElementById("zoomVal");
+const brightnessRange = document.getElementById("brightnessRange");
+const brightnessVal = document.getElementById("brightnessVal");
 
 const poseCard = document.getElementById("poseCard");
 const handCard = document.getElementById("handCard");
@@ -81,6 +107,7 @@ const motionCard = document.getElementById("motionCard");
 const poseStatusBadge = document.getElementById("poseStatusBadge");
 const poseActionText = document.getElementById("poseActionText");
 const squatCountEl = document.getElementById("squatCount");
+const jackCountEl = document.getElementById("jackCount");
 const tiltAngleEl = document.getElementById("tiltAngle");
 
 const fingerBadge = document.getElementById("fingerBadge");
@@ -100,7 +127,15 @@ const tabButtons = Array.from(document.querySelectorAll(".tab"));
 // Uygulama Durumu
 let mode = "all";
 let mirror = true;
+let showSkeleton = true;
+let gestureControlEnabled = true;
+let alarmEnabled = false;
+let voiceEnabled = false;
+let zoomLevel = 1.0;
+let brightnessPct = 100;
+
 let facingMode = "user";
+let selectedDeviceId = "";
 let running = false;
 let stream = null;
 let rafId = null;
@@ -115,25 +150,52 @@ let lastTimestampMs = 0;
 let prevFramePerf = performance.now();
 let fpsSmooth = 0;
 let toastTimer = null;
+let countdownBusy = false;
 
-// Vücut hareket geçmişi
+// Video Kayıt (MediaRecorder)
+let mediaRecorder = null;
+let recordedChunks = [];
+let isRecording = false;
+let recStartTime = 0;
+let recInterval = null;
+
+// Web Audio API (harici ses dosyası gerektirmez)
+let audioCtx = null;
+let lastAlarmTs = 0;
+
+// Eller serbest jest tutma sayacı
+const holdAction = {
+  gesture: null,
+  startedAt: 0,
+  cooldownUntil: 0,
+  holdDurationMs: 1300,
+};
+
+// Güvenlik İzleme Bölgesi (ROI - normalize 0..1 ekran koordinatları)
+let roiDrawingMode = false;
+let roiDragStart = null;
+let roiRect = null; // { x, y, w, h }
+
+// Vücut & Egzersiz Durumu
 const poseState = {
   rightWristX: [],
   leftWristX: [],
   torsoHist: [],
   inSquat: false,
   squatCount: 0,
+  armsUpForJack: false,
+  jackCount: 0,
   sticky: new Map(),
 };
 
-// El hareket izi ve kaydırma geçmişi
+// El Hareket Durumu
 const handState = {
   trails: { "Sağ El": [], "Sol El": [] },
   lastSwipeTs: { "Sağ El": 0, "Sol El": 0 },
   stickySwipes: new Map(),
 };
 
-// Genel hareket algılama (küçültülmüş arka plan farkı)
+// Genel Hareket Durumu
 const MOTION_W = 160;
 const MOTION_H = 90;
 const motionCanvas = document.createElement("canvas");
@@ -149,11 +211,60 @@ const motionState = {
   smoothedIntensity: 0,
 };
 
-// Olay günlüğü
 const eventLog = [];
 let lastLoggedEvent = "";
 
-// HTTP (SSL yok) kontrolü
+// ---------- SES & KONUŞMA YARDIMCILARI ----------
+function ensureAudioCtx() {
+  if (!audioCtx) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) audioCtx = new AudioCtx();
+  }
+  if (audioCtx && audioCtx.state === "suspended") {
+    audioCtx.resume().catch(() => {});
+  }
+  return audioCtx;
+}
+
+function playTone(freq, duration = 0.12, type = "sine", volume = 0.14) {
+  const ctxA = ensureAudioCtx();
+  if (!ctxA) return;
+  const osc = ctxA.createOscillator();
+  const gain = ctxA.createGain();
+  osc.type = type;
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(volume, ctxA.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctxA.currentTime + duration);
+  osc.connect(gain);
+  gain.connect(ctxA.destination);
+  osc.start();
+  osc.stop(ctxA.currentTime + duration);
+}
+
+function playShutterSound() {
+  playTone(900, 0.05, "triangle", 0.18);
+  setTimeout(() => playTone(620, 0.07, "sine", 0.12), 55);
+}
+
+function playAlarmSound() {
+  playTone(880, 0.12, "square", 0.12);
+  setTimeout(() => playTone(660, 0.14, "square", 0.12), 140);
+}
+
+function speakTr(text) {
+  if (!voiceEnabled || !("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "tr-TR";
+    utter.rate = 1.08;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // Ses sentezleyici desteklenmiyorsa sessiz geç
+  }
+}
+
+// ---------- TEMEL YARDIMCILAR ----------
 function checkSecureContext() {
   const isLocal =
     location.hostname === "localhost" ||
@@ -164,11 +275,21 @@ function checkSecureContext() {
   }
 }
 
-function showToast(msg, durationMs = 2000) {
+function showToast(msg, durationMs = 2200) {
   toastEl.textContent = msg;
   toastEl.classList.remove("hidden");
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.add("hidden"), durationMs);
+}
+
+function escapeHtml(str) {
+  return str.replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[ch]);
 }
 
 function pushEvent(label) {
@@ -178,10 +299,9 @@ function pushEvent(label) {
   if (label === lastLoggedEvent) return;
   lastLoggedEvent = label;
 
-  const now = new Date();
-  const timeStr = now.toTimeString().slice(0, 8);
+  const timeStr = new Date().toTimeString().slice(0, 8);
   eventLog.unshift({ time: timeStr, label });
-  if (eventLog.length > 8) eventLog.pop();
+  if (eventLog.length > 10) eventLog.pop();
   renderEventLog();
 }
 
@@ -196,16 +316,6 @@ function renderEventLog() {
         `<li><span class="time">${item.time}</span><span>${escapeHtml(item.label)}</span></li>`
     )
     .join("");
-}
-
-function escapeHtml(str) {
-  return str.replace(/[&<>"']/g, (ch) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[ch]);
 }
 
 function setMode(nextMode) {
@@ -234,6 +344,8 @@ function resetMotionBackground() {
 function resetAllCounters() {
   poseState.squatCount = 0;
   poseState.inSquat = false;
+  poseState.jackCount = 0;
+  poseState.armsUpForJack = false;
   poseState.rightWristX = [];
   poseState.leftWristX = [];
   poseState.torsoHist = [];
@@ -246,24 +358,39 @@ function resetAllCounters() {
   eventLog.length = 0;
   lastLoggedEvent = "";
   squatCountEl.textContent = "0";
+  jackCountEl.textContent = "0";
   renderEventLog();
   showToast("Sayaçlar ve geçmiş sıfırlandı");
 }
 
-// MediaPipe modellerini yükle (GPU -> CPU otomatik yedekli)
+// ---------- MODEL YÜKLEME (YEREL -> CDN YEDEKLİ) ----------
+async function resolveModelPath(localUrl, fallbackUrl) {
+  try {
+    const res = await fetch(localUrl, { method: "HEAD" });
+    if (res.ok) return localUrl;
+  } catch {
+    // Yerel model yoksa yedek CDN'e düş
+  }
+  return fallbackUrl;
+}
+
 async function loadModels() {
   if (modelsReady) return;
   loader.classList.remove("hidden");
   startBtn.disabled = true;
-  loaderText.textContent = "MediaPipe WASM motoru yükleniyor...";
+  loaderText.textContent = "MediaPipe 1.4.0 WASM motoru yükleniyor...";
 
-  const vision = await FilesetResolver.forVisionTasks(WASM_URL);
+  const [vision, poseUrl, gestureUrl] = await Promise.all([
+    FilesetResolver.forVisionTasks(WASM_URL),
+    resolveModelPath(LOCAL_POSE_MODEL, FALLBACK_POSE_MODEL),
+    resolveModelPath(LOCAL_GESTURE_MODEL, FALLBACK_GESTURE_MODEL),
+  ]);
 
   const createPair = async (delegate) => {
-    loaderText.textContent = `Vücut ve El modelleri yükleniyor (${delegate})...`;
+    loaderText.textContent = `Yapay zeka modelleri hazırlanıyor (${delegate})...`;
     const [pose, gesture] = await Promise.all([
       PoseLandmarker.createFromOptions(vision, {
-        baseOptions: { modelAssetPath: POSE_MODEL_URL, delegate },
+        baseOptions: { modelAssetPath: poseUrl, delegate },
         runningMode: "VIDEO",
         numPoses: 1,
         minPoseDetectionConfidence: 0.55,
@@ -271,7 +398,7 @@ async function loadModels() {
         minTrackingConfidence: 0.55,
       }),
       GestureRecognizer.createFromOptions(vision, {
-        baseOptions: { modelAssetPath: GESTURE_MODEL_URL, delegate },
+        baseOptions: { modelAssetPath: gestureUrl, delegate },
         runningMode: "VIDEO",
         numHands: 2,
         minHandDetectionConfidence: 0.55,
@@ -288,7 +415,7 @@ async function loadModels() {
     gestureRecognizer = pair.gesture;
     activeDelegate = "GPU";
   } catch (gpuErr) {
-    console.warn("GPU delegate başlatılamadı, CPU moduna geçiliyor:", gpuErr);
+    console.warn("GPU delegate başlatılamadı, CPU kullanılıyor:", gpuErr);
     const pair = await createPair("CPU");
     poseLandmarker = pair.pose;
     gestureRecognizer = pair.gesture;
@@ -296,9 +423,34 @@ async function loadModels() {
   }
 
   modelsReady = true;
-  delegatePill.textContent = `Motor: ${activeDelegate}`;
+  const sourceLabel = poseUrl.startsWith("./") ? "Yerel" : "CDN";
+  delegatePill.textContent = `Motor: ${activeDelegate} (${sourceLabel})`;
   loader.classList.add("hidden");
   startBtn.disabled = false;
+}
+
+// ---------- KAMERA YÖNETİMİ ----------
+async function refreshCameraList() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const cams = devices.filter((d) => d.kind === "videoinput");
+  const currentVal = selectedDeviceId || cameraSelect.value;
+
+  cameraSelect.innerHTML = cams
+    .map(
+      (cam, idx) =>
+        `<option value="${escapeHtml(cam.deviceId)}">${escapeHtml(
+          cam.label || `Kamera ${idx + 1}`
+        )}</option>`
+    )
+    .join("");
+
+  if (currentVal && cams.some((c) => c.deviceId === currentVal)) {
+    cameraSelect.value = currentVal;
+  } else if (cams[0]) {
+    selectedDeviceId = cams[0].deviceId;
+    cameraSelect.value = cams[0].deviceId;
+  }
 }
 
 async function startCamera() {
@@ -315,20 +467,33 @@ async function startCamera() {
       stream.getTracks().forEach((t) => t.stop());
     }
 
+    const [reqW, reqH] = resolutionSelect.value.split("x").map(Number);
+    const videoConstraints = {
+      width: { ideal: reqW },
+      height: { ideal: reqH },
+    };
+
+    if (selectedDeviceId) {
+      videoConstraints.deviceId = { exact: selectedDeviceId };
+    } else {
+      videoConstraints.facingMode = facingMode;
+    }
+
     stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode,
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      },
+      video: videoConstraints,
       audio: false,
     });
 
     videoEl.srcObject = stream;
     await videoEl.play();
 
-    canvasEl.width = videoEl.videoWidth || 1280;
-    canvasEl.height = videoEl.videoHeight || 720;
+    // Aktif cihazı listeye yansıt
+    const trackSettings = stream.getVideoTracks()[0]?.getSettings?.();
+    if (trackSettings?.deviceId) selectedDeviceId = trackSettings.deviceId;
+    await refreshCameraList();
+
+    canvasEl.width = videoEl.videoWidth || reqW;
+    canvasEl.height = videoEl.videoHeight || reqH;
 
     running = true;
     lastVideoTime = -1;
@@ -355,6 +520,7 @@ async function startCamera() {
 }
 
 function stopCamera() {
+  if (isRecording) stopRecording();
   running = false;
   if (rafId) {
     cancelAnimationFrame(rafId);
@@ -375,6 +541,143 @@ function stopCamera() {
   toggleCamBtn.classList.remove("btn-danger");
 }
 
+// ---------- VİDEO KAYDI (CANVAS STREAM) ----------
+function startRecording() {
+  if (!running) {
+    showToast("Önce kamerayı başlatın");
+    return;
+  }
+  if (typeof MediaRecorder === "undefined") {
+    showToast("Bu tarayıcı video kaydını desteklemiyor");
+    return;
+  }
+
+  const canvasStream = canvasEl.captureStream(30);
+  const mimeCandidates = [
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/webm",
+    "video/mp4",
+  ];
+  const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+
+  recordedChunks = [];
+  mediaRecorder = chosenMime
+    ? new MediaRecorder(canvasStream, { mimeType: chosenMime, videoBitsPerSecond: 3_500_000 })
+    : new MediaRecorder(canvasStream);
+
+  mediaRecorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+  };
+
+  mediaRecorder.onstop = () => {
+    const ext = chosenMime.includes("mp4") ? "mp4" : "webm";
+    const blob = new Blob(recordedChunks, { type: chosenMime || "video/webm" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    a.href = url;
+    a.download = `hareket-kayit-${stamp}.${ext}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showToast("Video kaydı indirildi");
+  };
+
+  mediaRecorder.start(250);
+  isRecording = true;
+  recStartTime = Date.now();
+  recBadge.classList.remove("hidden");
+  recordBtn.textContent = "⏹ Kaydı Durdur";
+  recordBtn.classList.add("btn-danger");
+  playTone(720, 0.1, "sine", 0.12);
+  pushEvent("Video Kaydı Başladı");
+
+  recInterval = setInterval(() => {
+    const secs = Math.floor((Date.now() - recStartTime) / 1000);
+    const mm = String(Math.floor(secs / 60)).padStart(2, "0");
+    const ss = String(secs % 60).padStart(2, "0");
+    recTimerEl.textContent = `REC ${mm}:${ss}`;
+  }, 500);
+}
+
+function stopRecording() {
+  if (!isRecording) return;
+  isRecording = false;
+  if (recInterval) {
+    clearInterval(recInterval);
+    recInterval = null;
+  }
+  recBadge.classList.add("hidden");
+  recordBtn.textContent = "⏺ Video Kaydet";
+  recordBtn.classList.remove("btn-danger");
+  playTone(460, 0.12, "sine", 0.12);
+  pushEvent("Video Kaydı Kaydedildi");
+  if (mediaRecorder && mediaRecorder.state !== "inactive") {
+    mediaRecorder.stop();
+  }
+}
+
+// ---------- FOTOĞRAF & 3 SN GERİ SAYIM ----------
+function triggerFlash() {
+  flashOverlay.classList.add("flash");
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => flashOverlay.classList.remove("flash"));
+  });
+}
+
+function downloadSnapshot() {
+  if (!running) {
+    showToast("Önce kamerayı başlatın");
+    return;
+  }
+  triggerFlash();
+  playShutterSound();
+  const link = document.createElement("a");
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  link.download = `hareket-${stamp}.png`;
+  link.href = canvasEl.toDataURL("image/png");
+  link.click();
+  showToast("Fotoğraf indirildi");
+  pushEvent("Fotoğraf Çekildi");
+}
+
+function startTimedSnapshot(seconds = 3) {
+  if (!running) {
+    showToast("Önce kamerayı başlatın");
+    return;
+  }
+  if (countdownBusy) return;
+  countdownBusy = true;
+  let remaining = seconds;
+  countdownOverlay.textContent = String(remaining);
+  countdownOverlay.classList.remove("hidden");
+  playTone(540, 0.08, "sine", 0.12);
+
+  const iv = setInterval(() => {
+    remaining--;
+    if (remaining > 0) {
+      countdownOverlay.textContent = String(remaining);
+      playTone(540, 0.08, "sine", 0.12);
+    } else {
+      clearInterval(iv);
+      countdownOverlay.classList.add("hidden");
+      countdownBusy = false;
+      downloadSnapshot();
+    }
+  }, 1000);
+}
+
+// ---------- DİJİTAL ZOOM KOORDİNAT DÖNÜŞÜMÜ ----------
+function toScreenX(normX, w) {
+  const mirrored = mirror ? 1 - normX : normX;
+  return (0.5 + (mirrored - 0.5) * zoomLevel) * w;
+}
+
+function toScreenY(normY, h) {
+  return (0.5 + (normY - 0.5) * zoomLevel) * h;
+}
+
+// ---------- ANA DÖNGÜ ----------
 function loop() {
   if (!running) return;
 
@@ -397,35 +700,47 @@ function loop() {
     lastTimestampMs = tsMs;
     const nowSec = tsMs / 1000;
 
-    // 1) Videoyu canvas'a çiz (ayna moduna göre)
     const w = canvasEl.width;
     const h = canvasEl.height;
+
+    // 1) Videoyu zoom, parlaklık ve ayna ile çiz
     ctx.save();
+    if (brightnessPct !== 100) {
+      ctx.filter = `brightness(${brightnessPct}%)`;
+    }
+    const cropW = w / zoomLevel;
+    const cropH = h / zoomLevel;
+    const cropX = (w - cropW) * 0.5;
+    const cropY = (h - cropH) * 0.5;
+
     if (mirror) {
       ctx.translate(w, 0);
       ctx.scale(-1, 1);
     }
-    ctx.drawImage(videoEl, 0, 0, w, h);
+    ctx.drawImage(videoEl, cropX, cropY, cropW, cropH, 0, 0, w, h);
     ctx.restore();
 
-    // 2) Seçili modlara göre algılama ve çizim
+    // 2) Seçili modları çalıştır
     if (mode === "all" || mode === "pose") {
       processPose(tsMs, nowSec, w, h);
     }
-
     if (mode === "all" || mode === "hand") {
-      processHands(tsMs, nowSec, w, h);
+      processHands(tsMs, nowSec, w, h, nowPerf);
+    }
+    if (mode === "all" || mode === "motion") {
+      processMotion(w, h, mode === "motion" || roiRect !== null, nowPerf);
     }
 
-    if (mode === "all" || mode === "motion") {
-      processMotion(w, h, mode === "motion");
+    // 3) Güvenlik alanı (ROI) çerçevesi çizimi
+    if (roiRect) {
+      drawRoiBox(w, h);
     }
   }
 
   rafId = requestAnimationFrame(loop);
 }
 
-// ---------- 1. VÜCUT POZU ----------
+// ---------- 1. VÜCUT POZU & EGZERSİZ ----------
 function angleDeg(a, b, c) {
   const bax = a.x - b.x;
   const bay = a.y - b.y;
@@ -441,8 +756,7 @@ function angleDeg(a, b, c) {
 function detectWave(history, nowSec, minAmp) {
   const recent = history.filter((p) => nowSec - p.t <= 1.0).map((p) => p.x);
   if (recent.length < 8) return false;
-  const span = Math.max(...recent) - Math.min(...recent);
-  if (span < Math.max(0.045, minAmp)) return false;
+  if (Math.max(...recent) - Math.min(...recent) < Math.max(0.045, minAmp)) return false;
 
   let dir = 0;
   let reversals = 0;
@@ -465,12 +779,9 @@ function processPose(tsMs, nowSec, w, h) {
     return;
   }
 
-  // Video mirror'sız girdiğinden, ekrana çizerken x'i mirror'a göre dönüştürürüz
   const lms = result.landmarks[0];
-  drawPoseSkeleton(lms, w, h);
+  if (showSkeleton) drawPoseSkeleton(lms, w, h);
 
-  // BlazePose anatomik tarafı: video ham (aynasız) olduğu için:
-  // 12/14/16 kullanıcının gerçek SAĞ koludur, 11/13/15 gerçek SOL koludur.
   const uRightSh = lms[12], uRightEl = lms[14], uRightWr = lms[16];
   const uLeftSh = lms[11], uLeftEl = lms[13], uLeftWr = lms[15];
   const nose = lms[0];
@@ -481,8 +792,23 @@ function processPose(tsMs, nowSec, w, h) {
   const rightVis = (uRightWr.visibility ?? 1) > 0.45 && (uRightSh.visibility ?? 1) > 0.45;
   const leftVis = (uLeftWr.visibility ?? 1) > 0.45 && (uLeftSh.visibility ?? 1) > 0.45;
 
-  const rightUp = rightVis && uRightWr.y < uRightSh.y - 0.12 * shoulderW;
-  const leftUp = leftVis && uLeftWr.y < uLeftSh.y - 0.12 * shoulderW;
+  const rightUp = rightVis && uRightWr.y < uRightSh.y - 0.14 * shoulderW;
+  const leftUp = leftVis && uLeftWr.y < uLeftSh.y - 0.14 * shoulderW;
+  const bothDown =
+    rightVis && leftVis &&
+    uRightWr.y > uRightSh.y + 0.35 * shoulderW &&
+    uLeftWr.y > uLeftSh.y + 0.35 * shoulderW;
+
+  // Jumping Jack / Kol Açma sayacı
+  if (rightUp && leftUp) {
+    poseState.armsUpForJack = true;
+  } else if (bothDown && poseState.armsUpForJack) {
+    poseState.armsUpForJack = false;
+    poseState.jackCount += 1;
+    playTone(760, 0.09, "sine", 0.12);
+    speakTr(`${poseState.jackCount}`);
+    pushEvent(`Kol Açma #${poseState.jackCount}`);
+  }
 
   let isTPose = false;
   if (rightVis && leftVis) {
@@ -492,9 +818,7 @@ function processPose(tsMs, nowSec, w, h) {
     const elLvl =
       Math.abs(uRightEl.y - uRightSh.y) < 0.4 * shoulderW &&
       Math.abs(uLeftEl.y - uLeftSh.y) < 0.4 * shoulderW;
-    if (wristsSpan > 2.35 * shoulderW && rLvl && lLvl && elLvl) {
-      isTPose = true;
-    }
+    if (wristsSpan > 2.35 * shoulderW && rLvl && lLvl && elLvl) isTPose = true;
   }
 
   if (isTPose) actions.push("T-Pozu (Kollar Açık)");
@@ -502,7 +826,6 @@ function processPose(tsMs, nowSec, w, h) {
   else if (rightUp) actions.push("Sağ Kol Yukarı");
   else if (leftUp) actions.push("Sol Kol Yukarı");
 
-  // El sallama
   if (rightVis && uRightWr.y < uRightEl.y + 0.08) {
     poseState.rightWristX.push({ t: nowSec, x: uRightWr.x });
     if (poseState.rightWristX.length > 24) poseState.rightWristX.shift();
@@ -523,7 +846,6 @@ function processPose(tsMs, nowSec, w, h) {
     poseState.leftWristX.length = 0;
   }
 
-  // Omuz eğimi (ham videoda sağ omuz solda, sol omuz sağdadır)
   const tiltDeg =
     (Math.atan2(uLeftSh.y - uRightSh.y, Math.max(1e-4, uLeftSh.x - uRightSh.x)) * 180) / Math.PI;
   if (tiltDeg > 16) actions.push("Sola Eğilme");
@@ -544,11 +866,14 @@ function processPose(tsMs, nowSec, w, h) {
     } else if (avgKnee > 155 && poseState.inSquat) {
       poseState.inSquat = false;
       poseState.squatCount += 1;
+      playTone(880, 0.1, "sine", 0.14);
+      speakTr(`Squat ${poseState.squatCount}`);
+      pushEvent(`Squat #${poseState.squatCount}`);
     }
     if (poseState.inSquat) actions.push("Çömelme / Squat");
   }
 
-  // Gövde hızı (zıplama / yanal hareket)
+  // Gövde hızı
   const torsoX = 0.5 * (uLeftSh.x + uRightSh.x);
   const torsoY = 0.5 * (uLeftSh.y + uRightSh.y);
   poseState.torsoHist.push({ t: nowSec, x: torsoX, y: torsoY });
@@ -579,15 +904,12 @@ function processPose(tsMs, nowSec, w, h) {
   poseStatusBadge.classList.add("active");
   poseActionText.textContent = actions.slice(0, 3).join(" • ");
   squatCountEl.textContent = String(poseState.squatCount);
+  jackCountEl.textContent = String(poseState.jackCount);
   tiltAngleEl.textContent = `${tiltDeg >= 0 ? "+" : ""}${Math.round(tiltDeg)}°`;
 
   if (actions[0] !== "Duruş Sabit") {
     pushEvent(`Vücut: ${actions[0]}`);
   }
-}
-
-function toScreenX(normX, w) {
-  return (mirror ? 1 - normX : normX) * w;
 }
 
 function drawPoseSkeleton(lms, w, h) {
@@ -598,8 +920,8 @@ function drawPoseSkeleton(lms, w, h) {
     const lmB = lms[b];
     if ((lmA.visibility ?? 1) < 0.45 || (lmB.visibility ?? 1) < 0.45) continue;
     ctx.beginPath();
-    ctx.moveTo(toScreenX(lmA.x, w), lmA.y * h);
-    ctx.lineTo(toScreenX(lmB.x, w), lmB.y * h);
+    ctx.moveTo(toScreenX(lmA.x, w), toScreenY(lmA.y, h));
+    ctx.lineTo(toScreenX(lmB.x, w), toScreenY(lmB.y, h));
     ctx.stroke();
   }
 
@@ -608,7 +930,7 @@ function drawPoseSkeleton(lms, w, h) {
     const lm = lms[i];
     if ((lm.visibility ?? 1) < 0.45) continue;
     const x = toScreenX(lm.x, w);
-    const y = lm.y * h;
+    const y = toScreenY(lm.y, h);
     const r = keyJoints.has(i) ? 5.5 : 3.5;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -620,7 +942,7 @@ function drawPoseSkeleton(lms, w, h) {
   }
 }
 
-// ---------- 2. EL & PARMAK JESTLERİ ----------
+// ---------- 2. EL JESTLERİ & ELLER SERBEST KONTROL ----------
 function dist2d(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
@@ -636,27 +958,78 @@ function countFingers(lms) {
 }
 
 function detectSwipe(sideTr, trail, nowSec) {
-  if (trail.length < 6 || nowSec - handState.lastSwipeTs[sideTr] < 0.65) return null;
+  if (trail.length < 6 || nowSec - handState.lastSwipeTs[sideTr] < 0.75) return null;
   const ref = trail[trail.length - 6];
   const cur = trail[trail.length - 1];
   const dt = nowSec - ref.t;
   if (dt <= 0.04 || dt > 0.45) return null;
 
-  const dx = cur.sx - ref.sx; // Ekran koordinatında (0..1)
+  const dx = cur.sx - ref.sx;
   const dy = cur.sy - ref.sy;
 
-  if (Math.abs(dx) > 0.22 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+  if (Math.abs(dx) > 0.23 && Math.abs(dx) > Math.abs(dy) * 1.65) {
     handState.lastSwipeTs[sideTr] = nowSec;
-    return `${sideTr}: ${dx > 0 ? "Sağa Kaydır" : "Sola Kaydır"}`;
+    return { dir: dx > 0 ? "right" : "left", label: `${sideTr}: ${dx > 0 ? "Sağa Kaydır" : "Sola Kaydır"}` };
   }
-  if (Math.abs(dy) > 0.22 && Math.abs(dy) > Math.abs(dx) * 1.6) {
+  if (Math.abs(dy) > 0.23 && Math.abs(dy) > Math.abs(dx) * 1.65) {
     handState.lastSwipeTs[sideTr] = nowSec;
-    return `${sideTr}: ${dy > 0 ? "Aşağı Kaydır" : "Yukarı Kaydır"}`;
+    return { dir: dy > 0 ? "down" : "up", label: `${sideTr}: ${dy > 0 ? "Aşağı Kaydır" : "Yukarı Kaydır"}` };
   }
   return null;
 }
 
-function processHands(tsMs, nowSec, w, h) {
+function handleGestureHold(detectedCommand, anchorX, anchorY, nowPerf) {
+  if (!gestureControlEnabled || !detectedCommand || nowPerf < holdAction.cooldownUntil) {
+    if (!detectedCommand) holdAction.gesture = null;
+    return;
+  }
+
+  if (holdAction.gesture !== detectedCommand) {
+    holdAction.gesture = detectedCommand;
+    holdAction.startedAt = nowPerf;
+    return;
+  }
+
+  const elapsed = nowPerf - holdAction.startedAt;
+  const progress = Math.min(1, elapsed / holdAction.holdDurationMs);
+
+  // Dairesel ilerleme halkası çiz
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(anchorX, anchorY - 46, 22, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(10, 16, 26, 0.75)";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(anchorX, anchorY - 46, 20, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
+  ctx.strokeStyle = detectedCommand === "Victory" ? "#00ffd0" : "#ff6a6a";
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 13px Segoe UI, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(detectedCommand === "Victory" ? "📷" : "⏺", anchorX, anchorY - 41);
+  ctx.restore();
+
+  if (progress >= 1) {
+    holdAction.gesture = null;
+    holdAction.cooldownUntil = nowPerf + 2600;
+
+    if (detectedCommand === "Victory") {
+      showToast("Zafer jesti: 3 sn geri sayımlı fotoğraf!");
+      startTimedSnapshot(3);
+    } else if (detectedCommand === "Thumbs_Up") {
+      if (isRecording) {
+        stopRecording();
+      } else {
+        startRecording();
+        showToast("Başparmak jesti: Video kaydı başladı!");
+      }
+    }
+  }
+}
+
+function processHands(tsMs, nowSec, w, h, nowPerf) {
   const result = gestureRecognizer.recognizeForVideo(videoEl, tsMs);
 
   for (const [ev, exp] of handState.stickySwipes.entries()) {
@@ -664,6 +1037,7 @@ function processHands(tsMs, nowSec, w, h) {
   }
 
   if (!result.landmarks || result.landmarks.length === 0) {
+    holdAction.gesture = null;
     fingerBadge.textContent = "0 Parmak";
     fingerBadge.classList.remove("active");
     handsListEl.innerHTML = `<div class="muted">El görünmüyor</div>`;
@@ -674,20 +1048,30 @@ function processHands(tsMs, nowSec, w, h) {
   let totalFingers = 0;
   const seenSides = new Set();
   const rows = [];
+  let commandCandidate = null;
+  let commandAnchor = null;
 
   for (let i = 0; i < result.landmarks.length; i++) {
     const lms = result.landmarks[i];
     const rawSide = result.handednesses?.[i]?.[0]?.categoryName || "Right";
-    // Ham (aynasız) video verildiğinde MediaPipe selfie varsayar, bu yüzden "Right" gerçek Sol El'dir.
     const sideTr = rawSide === "Right" ? "Sol El" : "Sağ El";
     seenSides.add(sideTr);
 
     let gestureTr = "Serbest El";
     let conf = 0;
     const topG = result.gestures?.[i]?.[0];
-    if (topG && GESTURE_LABELS_TR[topG.categoryName] && topG.score >= 0.45) {
+    if (topG && GESTURE_LABELS_TR[topG.categoryName] && topG.score >= 0.5) {
       gestureTr = GESTURE_LABELS_TR[topG.categoryName];
       conf = topG.score;
+
+      if (
+        !commandCandidate &&
+        (topG.categoryName === "Victory" || topG.categoryName === "Thumbs_Up") &&
+        topG.score >= 0.62
+      ) {
+        commandCandidate = topG.categoryName;
+        commandAnchor = { x: toScreenX(lms[9].x, w), y: toScreenY(lms[9].y, h) };
+      }
     }
 
     const { count, flags } = countFingers(lms);
@@ -707,7 +1091,6 @@ function processHands(tsMs, nowSec, w, h) {
       gestureTr = `${count} Parmak`;
     }
 
-    // Bilek izi (ekran norm koordinatlarında)
     const sx = mirror ? 1 - lms[0].x : lms[0].x;
     const sy = lms[0].y;
     const trail = handState.trails[sideTr];
@@ -716,13 +1099,24 @@ function processHands(tsMs, nowSec, w, h) {
 
     const swipe = detectSwipe(sideTr, trail, nowSec);
     if (swipe) {
-      handState.stickySwipes.set(swipe, nowSec + 0.9);
-      pushEvent(swipe);
+      handState.stickySwipes.set(swipe.label, nowSec + 0.9);
+      pushEvent(swipe.label);
+
+      // Jestle kontrol açıksa sağa/sola kaydırarak mod değiştir
+      if (gestureControlEnabled && (swipe.dir === "right" || swipe.dir === "left")) {
+        const curIdx = MODE_ORDER.indexOf(mode);
+        const delta = swipe.dir === "right" ? 1 : -1;
+        const nextIdx = (curIdx + delta + MODE_ORDER.length) % MODE_ORDER.length;
+        setMode(MODE_ORDER[nextIdx]);
+        playTone(620, 0.06, "sine", 0.1);
+      }
     } else if (!gestureTr.endsWith("Parmak") && i === 0) {
       pushEvent(`${sideTr}: ${gestureTr}`);
     }
 
-    drawHandSkeleton(lms, sideTr, trail, pinching, w, h);
+    if (showSkeleton) {
+      drawHandSkeleton(lms, sideTr, trail, pinching, w, h);
+    }
 
     const confText = conf > 0 ? ` (${Math.round(conf * 100)}%)` : "";
     rows.push(
@@ -731,6 +1125,12 @@ function processHands(tsMs, nowSec, w, h) {
         <span>${escapeHtml(gestureTr)}${confText}</span>
       </div>`
     );
+  }
+
+  if (commandCandidate && commandAnchor) {
+    handleGestureHold(commandCandidate, commandAnchor.x, commandAnchor.y, nowPerf);
+  } else {
+    holdAction.gesture = null;
   }
 
   for (const s of Object.keys(handState.trails)) {
@@ -756,43 +1156,39 @@ function updateSwipePill() {
 function drawHandSkeleton(lms, sideTr, trail, pinching, w, h) {
   const color = sideTr === "Sağ El" ? "#ffb02e" : "#d07cff";
 
-  // Bilek izi
   if (trail.length >= 2) {
     for (let i = 1; i < trail.length; i++) {
       ctx.beginPath();
-      ctx.moveTo(trail[i - 1].sx * w, trail[i - 1].sy * h);
-      ctx.lineTo(trail[i].sx * w, trail[i].sy * h);
+      ctx.moveTo((0.5 + (trail[i - 1].sx - 0.5) * zoomLevel) * w, (0.5 + (trail[i - 1].sy - 0.5) * zoomLevel) * h);
+      ctx.lineTo((0.5 + (trail[i].sx - 0.5) * zoomLevel) * w, (0.5 + (trail[i].sy - 0.5) * zoomLevel) * h);
       ctx.strokeStyle = color;
       ctx.lineWidth = Math.max(1.5, (4.5 * i) / trail.length);
       ctx.stroke();
     }
   }
 
-  // Bağlantılar
   ctx.strokeStyle = color;
   ctx.lineWidth = 2.5;
   for (const [a, b] of HAND_CONNECTIONS) {
     ctx.beginPath();
-    ctx.moveTo(toScreenX(lms[a].x, w), lms[a].y * h);
-    ctx.lineTo(toScreenX(lms[b].x, w), lms[b].y * h);
+    ctx.moveTo(toScreenX(lms[a].x, w), toScreenY(lms[a].y, h));
+    ctx.lineTo(toScreenX(lms[b].x, w), toScreenY(lms[b].y, h));
     ctx.stroke();
   }
 
-  // Eklemler
   const tips = new Set([4, 8, 12, 16, 20]);
   for (let i = 0; i < lms.length; i++) {
     const x = toScreenX(lms[i].x, w);
-    const y = lms[i].y * h;
+    const y = toScreenY(lms[i].y, h);
     ctx.beginPath();
     ctx.arc(x, y, tips.has(i) ? 5 : 3, 0, Math.PI * 2);
     ctx.fillStyle = tips.has(i) ? "#00ffb0" : "#f5f8ff";
     ctx.fill();
   }
 
-  // Çimdik halkası
   if (pinching) {
-    const mx = ((toScreenX(lms[4].x, w) + toScreenX(lms[8].x, w)) * 0.5);
-    const my = ((lms[4].y + lms[8].y) * 0.5) * h;
+    const mx = (toScreenX(lms[4].x, w) + toScreenX(lms[8].x, w)) * 0.5;
+    const my = (toScreenY(lms[4].y, h) + toScreenY(lms[8].y, h)) * 0.5;
     ctx.beginPath();
     ctx.arc(mx, my, 15, 0, Math.PI * 2);
     ctx.strokeStyle = "#00ffe0";
@@ -801,14 +1197,18 @@ function drawHandSkeleton(lms, sideTr, trail, pinching, w, h) {
   }
 }
 
-// ---------- 3. GENEL HAREKET (ARkA PLAN FARKI) ----------
-function processMotion(w, h, drawBoxes) {
+// ---------- 3. GENEL HAREKET & GÜVENLİK ALANI (ROI) ----------
+function processMotion(w, h, drawBoxes, nowPerf) {
   motionCtx.save();
+  const cropW = videoEl.videoWidth / zoomLevel;
+  const cropH = videoEl.videoHeight / zoomLevel;
+  const cropX = (videoEl.videoWidth - cropW) * 0.5;
+  const cropY = (videoEl.videoHeight - cropH) * 0.5;
   if (mirror) {
     motionCtx.translate(MOTION_W, 0);
     motionCtx.scale(-1, 1);
   }
-  motionCtx.drawImage(videoEl, 0, 0, MOTION_W, MOTION_H);
+  motionCtx.drawImage(videoEl, cropX, cropY, cropW, cropH, 0, 0, MOTION_W, MOTION_H);
   motionCtx.restore();
 
   const imgData = motionCtx.getImageData(0, 0, MOTION_W, MOTION_H).data;
@@ -835,8 +1235,18 @@ function processMotion(w, h, drawBoxes) {
     return;
   }
 
-  const diffThreshold = 46 - motionState.sensitivity * 3.2; // 1 -> ~43, 10 -> ~14
-  const minActivePixels = Math.max(18, Math.round(n * (0.012 - motionState.sensitivity * 0.001)));
+  // ROI varsa sadece seçili dikdörtgeni tara
+  const xStart = roiRect ? Math.max(0, Math.floor(roiRect.x * MOTION_W)) : 0;
+  const yStart = roiRect ? Math.max(0, Math.floor(roiRect.y * MOTION_H)) : 0;
+  const xEnd = roiRect ? Math.min(MOTION_W, Math.ceil((roiRect.x + roiRect.w) * MOTION_W)) : MOTION_W;
+  const yEnd = roiRect ? Math.min(MOTION_H, Math.ceil((roiRect.y + roiRect.h) * MOTION_H)) : MOTION_H;
+  const inspectedArea = Math.max(1, (xEnd - xStart) * (yEnd - yStart));
+
+  const diffThreshold = 46 - motionState.sensitivity * 3.2;
+  const minActivePixels = Math.max(
+    12,
+    Math.round(inspectedArea * (0.012 - motionState.sensitivity * 0.001))
+  );
 
   let activeCount = 0;
   let sumX = 0;
@@ -848,24 +1258,25 @@ function processMotion(w, h, drawBoxes) {
       const i = y * MOTION_W + x;
       const p = i * 4;
       const gray = 0.299 * imgData[p] + 0.587 * imgData[p + 1] + 0.114 * imgData[p + 2];
-      const diff = Math.abs(gray - motionState.bgGray[i]);
 
-      if (diff > diffThreshold) {
-        activeCount++;
-        sumX += x;
-        sumY += y;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
+      if (x >= xStart && x < xEnd && y >= yStart && y < yEnd) {
+        const diff = Math.abs(gray - motionState.bgGray[i]);
+        if (diff > diffThreshold) {
+          activeCount++;
+          sumX += x;
+          sumY += y;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
       }
 
-      // Yavaş arka plan uyumu (ışık değişimlerine dayanıklı)
       motionState.bgGray[i] = motionState.bgGray[i] * 0.965 + gray * 0.035;
     }
   }
 
-  const rawPct = Math.min(100, (activeCount / n) * 260);
+  const rawPct = Math.min(100, (activeCount / inspectedArea) * 260);
   motionState.smoothedIntensity = motionState.smoothedIntensity * 0.65 + rawPct * 0.35;
   const pct = Math.round(motionState.smoothedIntensity);
   const detected = activeCount >= minActivePixels;
@@ -879,16 +1290,20 @@ function processMotion(w, h, drawBoxes) {
       const dx = cx - motionState.prevCentroid.x;
       const dy = cy - motionState.prevCentroid.y;
       if (Math.hypot(dx, dy) > Math.max(w, h) * 0.015) {
-        if (Math.abs(dx) > Math.abs(dy)) {
-          direction = dx > 0 ? "Sağa Hareket" : "Sola Hareket";
-        } else {
-          direction = dy > 0 ? "Aşağı Hareket" : "Yukarı Hareket";
-        }
+        direction =
+          Math.abs(dx) > Math.abs(dy)
+            ? dx > 0 ? "Sağa Hareket" : "Sola Hareket"
+            : dy > 0 ? "Aşağı Hareket" : "Yukarı Hareket";
       } else {
         direction = "Yerinde Hareket";
       }
     } else {
-      direction = "Hareket Algılandı";
+      direction = roiRect ? "Bölgede Hareket!" : "Hareket Algılandı";
+    }
+
+    if (alarmEnabled && nowPerf - lastAlarmTs > 1500) {
+      lastAlarmTs = nowPerf;
+      playAlarmSound();
     }
 
     if (drawBoxes) {
@@ -897,7 +1312,7 @@ function processMotion(w, h, drawBoxes) {
       const bw = Math.max(24, (maxX - minX) * (w / MOTION_W));
       const bh = Math.max(24, (maxY - minY) * (h / MOTION_H));
       drawMotionOverlay(bx, by, bw, bh, cx, cy, motionState.prevCentroid);
-      pushEvent(`Hareket: ${direction}`);
+      pushEvent(roiRect ? `Güvenlik Alanı: ${direction}` : `Hareket: ${direction}`);
     }
     motionState.prevCentroid = { x: cx, y: cy };
   } else {
@@ -917,7 +1332,6 @@ function drawMotionOverlay(x, y, bw, bh, cx, cy, prev) {
   ctx.lineWidth = 1.5;
   ctx.strokeRect(x, y, bw, bh);
 
-  // Köşe çizgileri
   const c = Math.max(14, Math.min(28, bw / 4, bh / 4));
   ctx.strokeStyle = "#00e1ff";
   ctx.lineWidth = 3.5;
@@ -928,7 +1342,6 @@ function drawMotionOverlay(x, y, bw, bh, cx, cy, prev) {
   ctx.moveTo(x + bw - c, y + bh); ctx.lineTo(x + bw, y + bh); ctx.lineTo(x + bw, y + bh - c);
   ctx.stroke();
 
-  // Ağırlık merkezi
   ctx.beginPath();
   ctx.arc(cx, cy, 7, 0, Math.PI * 2);
   ctx.fillStyle = "#ff5d5d";
@@ -939,7 +1352,6 @@ function drawMotionOverlay(x, y, bw, bh, cx, cy, prev) {
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Yön oku
   if (prev) {
     const dx = cx - prev.x;
     const dy = cy - prev.y;
@@ -960,24 +1372,73 @@ function drawMotionOverlay(x, y, bw, bh, cx, cy, prev) {
   }
 }
 
-function downloadSnapshot() {
-  if (!running) {
-    showToast("Önce kamerayı başlatın");
-    return;
-  }
-  const link = document.createElement("a");
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  link.download = `hareket-${stamp}.png`;
-  link.href = canvasEl.toDataURL("image/png");
-  link.click();
-  showToast("Ekran görüntüsü indirildi");
+function drawRoiBox(w, h) {
+  const rx = roiRect.x * w;
+  const ry = roiRect.y * h;
+  const rw = roiRect.w * w;
+  const rh = roiRect.h * h;
+
+  ctx.save();
+  ctx.setLineDash([8, 6]);
+  ctx.strokeStyle = "#ffb02e";
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(rx, ry, rw, rh);
+  ctx.fillStyle = "rgba(255, 176, 46, 0.08)";
+  ctx.fillRect(rx, ry, rw, rh);
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#ffb02e";
+  ctx.font = "bold 14px Segoe UI, sans-serif";
+  ctx.fillText("İZLEME ALANI (ROI)", rx + 8, Math.max(18, ry - 6));
+  ctx.restore();
 }
+
+// ---------- ROI FARE / DOKUNMATİK ÇİZİM ----------
+function getNormPointer(evt) {
+  const rect = canvasEl.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width)),
+    y: Math.max(0, Math.min(1, (evt.clientY - rect.top) / rect.height)),
+  };
+}
+
+stageWrap.addEventListener("pointerdown", (e) => {
+  if (!roiDrawingMode || !running) return;
+  roiDragStart = getNormPointer(e);
+  roiRect = { x: roiDragStart.x, y: roiDragStart.y, w: 0.01, h: 0.01 };
+});
+
+stageWrap.addEventListener("pointermove", (e) => {
+  if (!roiDrawingMode || !roiDragStart) return;
+  const cur = getNormPointer(e);
+  roiRect = {
+    x: Math.min(roiDragStart.x, cur.x),
+    y: Math.min(roiDragStart.y, cur.y),
+    w: Math.max(0.05, Math.abs(cur.x - roiDragStart.x)),
+    h: Math.max(0.05, Math.abs(cur.y - roiDragStart.y)),
+  };
+});
+
+window.addEventListener("pointerup", () => {
+  if (!roiDrawingMode || !roiDragStart) return;
+  roiDragStart = null;
+  roiDrawingMode = false;
+  stageWrap.classList.remove("drawing-roi");
+  roiBanner.classList.add("hidden");
+  roiBtn.classList.remove("btn-warn");
+  clearRoiBtn.classList.remove("hidden");
+  resetMotionBackground();
+  showToast("Güvenlik izleme alanı ayarlandı");
+});
 
 // ---------- OLAY DİNLEYİCİLERİ ----------
 startBtn.addEventListener("click", startCamera);
 toggleCamBtn.addEventListener("click", () => (running ? stopCamera() : startCamera()));
+recordBtn.addEventListener("click", () => (isRecording ? stopRecording() : startRecording()));
+snapshotBtn.addEventListener("click", downloadSnapshot);
+timerPhotoBtn.addEventListener("click", () => startTimedSnapshot(3));
 
 flipCamBtn.addEventListener("click", async () => {
+  selectedDeviceId = "";
   facingMode = facingMode === "user" ? "environment" : "user";
   mirror = facingMode === "user";
   mirrorBtn.textContent = `Ayna: ${mirror ? "Açık" : "Kapalı"}`;
@@ -985,6 +1446,21 @@ flipCamBtn.addEventListener("click", async () => {
   if (running) {
     await startCamera();
     showToast(facingMode === "user" ? "Ön kamera aktif" : "Arka kamera aktif");
+  }
+});
+
+cameraSelect.addEventListener("change", async () => {
+  selectedDeviceId = cameraSelect.value;
+  if (running) {
+    await startCamera();
+    showToast("Kamera değiştirildi");
+  }
+});
+
+resolutionSelect.addEventListener("change", async () => {
+  if (running) {
+    await startCamera();
+    showToast(`Çözünürlük: ${resolutionSelect.options[resolutionSelect.selectedIndex].text}`);
   }
 });
 
@@ -996,7 +1472,54 @@ mirrorBtn.addEventListener("click", () => {
   showToast(`Ayna modu: ${mirror ? "Açık" : "Kapalı"}`);
 });
 
-snapshotBtn.addEventListener("click", downloadSnapshot);
+skeletonBtn.addEventListener("click", () => {
+  showSkeleton = !showSkeleton;
+  skeletonBtn.textContent = `İskelet: ${showSkeleton ? "Açık" : "Kapalı"}`;
+  skeletonBtn.classList.toggle("active-toggle", showSkeleton);
+});
+
+gestureCtrlBtn.addEventListener("click", () => {
+  gestureControlEnabled = !gestureControlEnabled;
+  gestureCtrlBtn.textContent = `✋ Jestle Kontrol: ${gestureControlEnabled ? "Açık" : "Kapalı"}`;
+  gestureCtrlBtn.classList.toggle("active-toggle", gestureControlEnabled);
+  showToast(
+    gestureControlEnabled ? "Eller serbest jest kontrolü açık" : "Jest kontrolü kapatıldı"
+  );
+});
+
+roiBtn.addEventListener("click", () => {
+  if (!running) {
+    showToast("Önce kamerayı başlatın");
+    return;
+  }
+  roiDrawingMode = !roiDrawingMode;
+  stageWrap.classList.toggle("drawing-roi", roiDrawingMode);
+  roiBanner.classList.toggle("hidden", !roiDrawingMode);
+  roiBtn.classList.toggle("btn-warn", roiDrawingMode);
+});
+
+clearRoiBtn.addEventListener("click", () => {
+  roiRect = null;
+  clearRoiBtn.classList.add("hidden");
+  resetMotionBackground();
+  showToast("İzleme alanı temizlendi (Tam ekran aktif)");
+});
+
+alarmBtn.addEventListener("click", () => {
+  alarmEnabled = !alarmEnabled;
+  ensureAudioCtx();
+  alarmBtn.textContent = `🔔 Alarm: ${alarmEnabled ? "Açık" : "Kapalı"}`;
+  alarmBtn.classList.toggle("active-toggle", alarmEnabled);
+  if (alarmEnabled) playTone(800, 0.08, "sine", 0.1);
+});
+
+voiceBtn.addEventListener("click", () => {
+  voiceEnabled = !voiceEnabled;
+  voiceBtn.textContent = `🔊 Sesli Sayım: ${voiceEnabled ? "Açık" : "Kapalı"}`;
+  voiceBtn.classList.toggle("active-toggle", voiceEnabled);
+  if (voiceEnabled) speakTr("Sesli sayım aktif");
+});
+
 resetBtn.addEventListener("click", resetAllCounters);
 clearLogBtn.addEventListener("click", () => {
   eventLog.length = 0;
@@ -1017,6 +1540,17 @@ fullscreenBtn.addEventListener("click", () => {
   }
 });
 
+zoomRange.addEventListener("input", () => {
+  zoomLevel = Number(zoomRange.value);
+  zoomVal.textContent = `${zoomLevel.toFixed(1)}x`;
+  resetMotionBackground();
+});
+
+brightnessRange.addEventListener("input", () => {
+  brightnessPct = Number(brightnessRange.value);
+  brightnessVal.textContent = `%${brightnessPct}`;
+});
+
 sensitivityRange.addEventListener("input", () => {
   motionState.sensitivity = Number(sensitivityRange.value);
   sensitivityVal.textContent = String(motionState.sensitivity);
@@ -1027,7 +1561,7 @@ tabButtons.forEach((btn) => {
 });
 
 window.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "INPUT") return;
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
   if (e.key === "1") setMode("all");
   else if (e.key === "2") setMode("pose");
   else if (e.key === "3") setMode("hand");
@@ -1035,8 +1569,10 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "Tab") {
     e.preventDefault();
     setMode(MODE_ORDER[(MODE_ORDER.indexOf(mode) + 1) % MODE_ORDER.length]);
-  } else if (e.key === "m" || e.key === "M") mirrorBtn.click();
+  } else if (e.key === "v" || e.key === "V") recordBtn.click();
+  else if (e.key === "m" || e.key === "M") mirrorBtn.click();
   else if (e.key === "s" || e.key === "S") downloadSnapshot();
+  else if (e.key === "t" || e.key === "T") startTimedSnapshot(3);
   else if (e.key === "c" || e.key === "C") resetAllCounters();
   else if (e.key === "r" || e.key === "R") calibrateBtn.click();
 });

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Canlı Hareket &amp; Jest Algılama Sistemi</title>
-  <meta name="description" content="Tarayıcı içinde gerçek zamanlı vücut pozu, el jestleri ve genel hareket algılama sistemi." />
+  <meta name="description" content="Tarayıcı içinde gerçek zamanlı vücut pozu, el jestleri, video kaydı, güvenlik bölgesi ve hareket algılama sistemi." />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -15,7 +15,7 @@
         <span class="brand-dot" id="statusDot"></span>
         <div>
           <h1>Hareket &amp; Jest Algılama</h1>
-          <p class="subtitle">Tarayıcı İçi Gerçek Zamanlı Bilgisayarlı Görü</p>
+          <p class="subtitle">Gerçek Zamanlı Bilgisayarlı Görü • Akıllı Kamera</p>
         </div>
       </div>
 
@@ -42,18 +42,35 @@
     <main class="workspace">
       <!-- Sol: Canlı Kamera Sahnesi -->
       <section class="stage-card" id="stageCard">
-        <div class="stage-wrap">
+        <div class="stage-wrap" id="stageWrap">
           <video id="webcam" autoplay playsinline muted></video>
           <canvas id="overlay"></canvas>
+
+          <!-- Video Kayıt (REC) Göstergesi -->
+          <div class="rec-badge hidden" id="recBadge">
+            <span class="rec-dot"></span>
+            <span id="recTimer">REC 00:00</span>
+          </div>
+
+          <!-- ROI Çizim Modu Bilgisi -->
+          <div class="roi-banner hidden" id="roiBanner">
+            İzleme bölgesi çizmek için kamera üzerinde sürükleyin
+          </div>
+
+          <!-- 3-2-1 Fotoğraf Geri Sayımı -->
+          <div class="countdown-overlay hidden" id="countdownOverlay">3</div>
+
+          <!-- Flaş Efekti -->
+          <div class="flash-overlay" id="flashOverlay"></div>
 
           <!-- Başlangıç / Yükleme Ekranı -->
           <div class="stage-placeholder" id="placeholder">
             <div class="placeholder-inner">
               <div class="cam-icon">🎥</div>
-              <h2 id="placeholderTitle">Kamerayı Başlatmaya Hazır</h2>
+              <h2 id="placeholderTitle">Akıllı Kamerayı Başlatmaya Hazır</h2>
               <p id="placeholderText">
-                Vücut pozu, el jestleri, parmak sayma ve hareket takibi tamamen kendi cihazınızda çalışır.
-                Görüntünüz hiçbir sunucuya gönderilmez.
+                Vücut pozu, egzersiz sayacı, el jestleri, video kaydı ve güvenlik bölgesi takibi
+                tamamen kendi cihazınızda çalışır. Görüntünüz hiçbir sunucuya gönderilmez.
               </p>
               <button class="btn btn-primary btn-lg" id="startBtn">Kamerayı Başlat</button>
               <div class="loader hidden" id="loader">
@@ -67,38 +84,84 @@
           <div class="toast hidden" id="toast"></div>
         </div>
 
-        <!-- Alt Kontrol Çubuğu -->
+        <!-- Alt Kontrol Çubuğu 1: Temel Kamera ve Kayıt -->
         <div class="controls-bar">
           <div class="controls-group">
             <button class="btn btn-primary" id="toggleCamBtn">Başlat</button>
-            <button class="btn" id="flipCamBtn" title="Ön / Arka Kamera Değiştir">Kamera Çevir</button>
-            <button class="btn active-toggle" id="mirrorBtn" title="Ayna Görüntüsü (M)">Ayna: Açık</button>
+            <button class="btn" id="recordBtn" title="Canlı Video Kaydı Başlat/Durdur (V)">⏺ Video Kaydet</button>
+            <button class="btn" id="snapshotBtn" title="3 sn Geri Sayımlı / Anlık Fotoğraf (S)">📷 Fotoğraf</button>
+            <button class="btn" id="timerPhotoBtn" title="3 Saniye Geri Sayımlı Fotoğraf (T)">⏱ 3sn Çek</button>
           </div>
           <div class="controls-group">
-            <button class="btn" id="snapshotBtn" title="Ekran Görüntüsü İndir (S)">Fotoğraf İndir</button>
+            <button class="btn" id="flipCamBtn" title="Ön / Arka Kamera Değiştir">🔄 Çevir</button>
+            <button class="btn active-toggle" id="mirrorBtn" title="Ayna Görüntüsü (M)">Ayna: Açık</button>
+            <button class="btn active-toggle" id="skeletonBtn" title="İskelet Çizimi Aç/Kapat">İskelet: Açık</button>
+            <button class="btn" id="fullscreenBtn" title="Tam Ekran">⛶ Tam Ekran</button>
+          </div>
+        </div>
+
+        <!-- Alt Kontrol Çubuğu 2: Akıllı Özellikler & Cihaz Ayarları -->
+        <div class="controls-bar secondary-bar">
+          <div class="controls-group">
+            <select class="select-input" id="cameraSelect" aria-label="Kamera Seçimi">
+              <option value="">Varsayılan Kamera</option>
+            </select>
+            <select class="select-input" id="resolutionSelect" aria-label="Çözünürlük">
+              <option value="640x480">SD 480p</option>
+              <option value="1280x720" selected>HD 720p</option>
+              <option value="1920x1080">Full HD 1080p</option>
+            </select>
+            <button class="btn active-toggle" id="gestureCtrlBtn" title="Zafer=Fotoğraf, Başparmak=Video, Kaydır=Mod">
+              ✋ Jestle Kontrol: Açık
+            </button>
+            <button class="btn" id="roiBtn" title="Sadece seçili alanda hareket algıla">🎯 Bölge Çiz</button>
+            <button class="btn hidden" id="clearRoiBtn" title="Seçili güvenlik alanını temizle">Alanı Sil</button>
+          </div>
+
+          <div class="controls-group">
+            <button class="btn" id="alarmBtn" title="Hareket algılandığında sesli uyarı ver">🔔 Alarm: Kapalı</button>
+            <button class="btn" id="voiceBtn" title="Egzersiz tekrarlarını Türkçe seslendir">🔊 Sesli Sayım: Kapalı</button>
             <button class="btn" id="resetBtn" title="Sayaç ve Geçmişi Sıfırla (C)">Sıfırla</button>
             <button class="btn" id="calibrateBtn" title="Genel Hareket Arka Planını Kalibre Et (R)">Kalibre Et</button>
-            <button class="btn" id="fullscreenBtn" title="Tam Ekran">Tam Ekran</button>
           </div>
+        </div>
+
+        <!-- Görüntü Ayarları Şeridi: Zoom & Parlaklık -->
+        <div class="tuning-bar">
+          <label class="tuning-item">
+            <span>🔍 Zoom: <strong id="zoomVal">1.0x</strong></span>
+            <input type="range" id="zoomRange" min="1" max="2.5" step="0.1" value="1" />
+          </label>
+          <label class="tuning-item">
+            <span>☀️ Parlaklık: <strong id="brightnessVal">%100</strong></span>
+            <input type="range" id="brightnessRange" min="80" max="180" step="5" value="100" />
+          </label>
+          <span class="gesture-hint" id="gestureHint">
+            ✌ 1.3sn = Fotoğraf &nbsp;|&nbsp; 👍 1.3sn = Video Kaydı &nbsp;|&nbsp; ⇄ Kaydır = Mod
+          </span>
         </div>
       </section>
 
       <!-- Sağ: Canlı HUD Bilgi Paneli -->
       <aside class="hud-panel">
-        <!-- Vücut Pozu Kartı -->
+        <!-- Vücut Pozu & Egzersiz Kartı -->
         <div class="hud-card" id="poseCard">
           <div class="card-head">
-            <h3>Vücut Pozu &amp; Hareket</h3>
+            <h3>Vücut Pozu &amp; Egzersiz</h3>
             <span class="badge" id="poseStatusBadge">Bekleniyor</span>
           </div>
           <div class="primary-value" id="poseActionText">Kişi bekleniyor...</div>
-          <div class="sub-stats">
+          <div class="sub-stats three-col">
             <div class="stat-box">
-              <span class="stat-label">Squat Sayacı</span>
+              <span class="stat-label">Squat</span>
               <strong class="stat-num" id="squatCount">0</strong>
             </div>
             <div class="stat-box">
-              <span class="stat-label">Omuz Eğimi</span>
+              <span class="stat-label">Kol Açma</span>
+              <strong class="stat-num" id="jackCount">0</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Eğim</span>
               <strong class="stat-num" id="tiltAngle">0°</strong>
             </div>
           </div>
@@ -116,7 +179,7 @@
           <div class="swipe-pill hidden" id="swipePill"></div>
         </div>
 
-        <!-- Genel Hareket Kartı -->
+        <!-- Genel Hareket & Güvenlik Alanı Kartı -->
         <div class="hud-card" id="motionCard">
           <div class="card-head">
             <h3>Genel Hareket</h3>
@@ -146,8 +209,8 @@
     </main>
 
     <footer class="footer">
-      <span>🔒 Gizlilik: Kamera görüntünüz yalnızca kendi tarayıcınızda işlenir, hiçbir sunucuya gönderilmez.</span>
-      <span class="shortcuts-hint">Kısayollar: [1-4 / Tab] Mod • [M] Ayna • [S] Fotoğraf • [C] Sıfırla • [R] Kalibre</span>
+      <span>🔒 Güvenlik &amp; Gizlilik: CSP + Yerel AI İşleme Aktif. Kamera görüntünüz hiçbir sunucuya gönderilmez.</span>
+      <span class="shortcuts-hint">Kısayollar: [1-4/Tab] Mod • [V] Kayıt • [S] Fotoğraf • [T] 3sn Çek • [M] Ayna • [C] Sıfırla • [R] Kalibre</span>
     </footer>
   </div>
 
