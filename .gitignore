@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# İndirilen MediaPipe modelleri (ilk çalıştırmada otomatik indirilir)
+models/*.task
+models/*.tmp
+
+# Alınan ekran görüntüleri
+captures/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
