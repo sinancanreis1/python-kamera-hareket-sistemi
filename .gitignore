@@ -6,11 +6,13 @@ __pycache__/
 venv/
 env/
 
-# İndirilen MediaPipe modelleri (ilk çalıştırmada otomatik indirilir / cPanel paketine dahil edilir)
+# İndirilen MediaPipe modelleri ve derlenmiş WASM (cPanel paketine dahil edilir)
 models/*.task
 models/*.tmp
 web/models/*.task
 web/models/*.tmp
+web/wasm/
+web-app/node_modules/
 
 # Alınan ekran görüntüleri ve paketler
 captures/

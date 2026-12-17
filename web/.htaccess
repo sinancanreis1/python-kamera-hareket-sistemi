@@ -1,4 +1,4 @@
-# cPanel Apache Yapılandırması — Sertleştirilmiş Güvenlik & Otomatik HTTPS
+# cPanel Apache Yapılandırması — Sertleştirilmiş Güvenlik & Tam Yerel WASM/AI Desteği
 Options -Indexes
 
 <IfModule mod_rewrite.c>
@@ -8,7 +8,7 @@ Options -Indexes
 </IfModule>
 
 <IfModule mod_headers.c>
-  # Clickjacking ve MIME sniffing koruması
+  # Clickjacking, MIME sniffing ve HSTS koruması
   Header always set X-Frame-Options "DENY"
   Header always set X-Content-Type-Options "nosniff"
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
@@ -17,19 +17,21 @@ Options -Indexes
   # Sadece bu sitede kamera izni; mikrofon ve konum tamamen kapalı
   Header always set Permissions-Policy "camera=(self), microphone=(), geolocation=()"
 
-  # Sıkı Content Security Policy (MediaPipe WASM uyumlu)
-  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com data: blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
+  # Sıkı Content Security Policy (Three.js + Framer Motion + MediaPipe WASM uyumlu)
+  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com data: blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
 </IfModule>
 
-# .task modelleri için doğru MIME türü
+# WASM ve MediaPipe .task modelleri için doğru MIME türleri
 <IfModule mod_mime.c>
+  AddType application/wasm .wasm
   AddType application/octet-stream .task
 </IfModule>
 
 # Tarayıcı önbelleği (hızlı açılış)
 <IfModule mod_expires.c>
   ExpiresActive On
-  ExpiresByType text/css "access plus 7 days"
-  ExpiresByType application/javascript "access plus 7 days"
+  ExpiresByType text/css "access plus 30 days"
+  ExpiresByType application/javascript "access plus 30 days"
+  ExpiresByType application/wasm "access plus 30 days"
   ExpiresByType application/octet-stream "access plus 30 days"
 </IfModule>

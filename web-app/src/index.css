@@ -1,0 +1,81 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 222 47% 5%;
+    --foreground: 213 31% 94%;
+    --card: 222 38% 8%;
+    --card-foreground: 213 31% 94%;
+    --primary: 171 95% 43%;
+    --primary-foreground: 222 47% 6%;
+    --secondary: 217 30% 14%;
+    --secondary-foreground: 213 31% 92%;
+    --muted: 217 28% 13%;
+    --muted-foreground: 215 20% 62%;
+    --accent: 192 95% 50%;
+    --accent-foreground: 222 47% 6%;
+    --destructive: 0 80% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 217 26% 18%;
+    --input: 217 26% 18%;
+    --ring: 171 95% 43%;
+    --radius: 0.9rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    scroll-behavior: auto;
+  }
+
+  html.lenis,
+  html.lenis body {
+    height: auto;
+  }
+
+  .lenis.lenis-smooth {
+    scroll-behavior: auto !important;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -10%, rgba(16, 210, 180, 0.14), transparent 60%),
+      radial-gradient(ellipse 60% 40% at 95% 15%, rgba(56, 189, 248, 0.1), transparent 55%);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+}
+
+/* Özel ince kaydırma çubuğu */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(20, 210, 180, 0.45);
+}
+
+.glass-panel {
+  background: linear-gradient(
+    180deg,
+    rgba(17, 24, 39, 0.78) 0%,
+    rgba(11, 16, 27, 0.86) 100%
+  );
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
