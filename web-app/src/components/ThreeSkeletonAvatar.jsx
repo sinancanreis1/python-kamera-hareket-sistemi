@@ -36,7 +36,7 @@ export function ThreeSkeletonAvatar({ poseWorldRef, mirrorRef }) {
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 30);
     camera.position.set(0, 0.25, 2.45);
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(1);
     renderer.setSize(width, height);
     container.appendChild(renderer.domElement);
 
@@ -125,10 +125,14 @@ export function ThreeSkeletonAvatar({ poseWorldRef, mirrorRef }) {
     resizeObs.observe(container);
 
     let rafId = 0;
+    let lastDraw = 0;
     const clock = new THREE.Clock();
 
-    const animate = () => {
+    const animate = (now) => {
       rafId = requestAnimationFrame(animate);
+      // 30 FPS sınırı: pürüzsüz 3B iskelet + ana kameraya tam GPU önceliği
+      if (now - lastDraw < 33) return;
+      lastDraw = now;
       const t = clock.getElapsedTime();
       const worldLms = poseWorldRef?.current;
       const isMirror = mirrorRef?.current ?? true;
@@ -221,7 +225,7 @@ export function ThreeSkeletonAvatar({ poseWorldRef, mirrorRef }) {
       className="relative w-full h-[200px] rounded-xl overflow-hidden bg-gradient-to-b from-slate-950/90 via-slate-900/60 to-teal-950/30 border border-white/[0.07] cursor-grab active:cursor-grabbing"
     >
       <span className="pointer-events-none absolute top-2 left-2.5 text-[10px] font-semibold uppercase tracking-wider text-teal-300/80">
-        Three.js 3B Canlı İskelet
+        3B Canlı İskelet
       </span>
       <span className="pointer-events-none absolute bottom-1.5 right-2.5 text-[10px] text-slate-400/75">
         Sürükle &amp; Döndür

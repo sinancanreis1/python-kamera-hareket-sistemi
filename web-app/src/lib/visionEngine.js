@@ -29,6 +29,7 @@ const POSE_CONNECTIONS = [
   [23, 25], [25, 27], [24, 26], [26, 28],
   [15, 17], [15, 19], [16, 18], [16, 20],
   [27, 29], [27, 31], [28, 30], [28, 32],
+  [0, 1], [1, 2], [2, 3], [0, 4], [4, 5], [5, 6],
 ];
 
 const HAND_CONNECTIONS = [
@@ -48,6 +49,9 @@ const GESTURE_LABELS_TR = {
   Pointing_Up: "İşaret Parmağı Yukarı",
   ILoveYou: "Seni Seviyorum",
 };
+
+const KEY_POSE_JOINTS = new Set([0, 11, 12, 15, 16]);
+const HAND_TIPS = new Set([4, 8, 12, 16, 20]);
 
 async function pickAvailableUrl(localUrl, fallbackUrl) {
   try {
@@ -75,55 +79,6 @@ function dist2d(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-/**
- * Yumuşak kıvılcım parçacıkları (el ve bilek hareketine zarif enerji izi katar)
- */
-class SparkSystem {
-  constructor() {
-    this.sparks = [];
-  }
-
-  emit(x, y, color, speed) {
-    if (speed < 0.012 || this.sparks.length > 70) return;
-    const count = Math.min(3, Math.ceil(speed * 60));
-    for (let i = 0; i < count; i++) {
-      this.sparks.push({
-        x: x + (Math.random() - 0.5) * 8,
-        y: y + (Math.random() - 0.5) * 8,
-        vx: (Math.random() - 0.5) * 1.4,
-        vy: (Math.random() - 0.5) * 1.4 - 0.4,
-        life: 1.0,
-        size: 2.2 + Math.random() * 2.5,
-        color,
-      });
-    }
-  }
-
-  updateAndDraw(ctx) {
-    for (let i = this.sparks.length - 1; i >= 0; i--) {
-      const s = this.sparks[i];
-      s.x += s.vx;
-      s.y += s.vy;
-      s.life -= 0.045;
-      if (s.life <= 0) {
-        this.sparks.splice(i, 1);
-        continue;
-      }
-      ctx.save();
-      ctx.globalAlpha = s.life * 0.85;
-      ctx.fillStyle = s.color;
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, s.size * s.life, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
-  clear() {
-    this.sparks.length = 0;
-  }
-}
-
 export class VisionEngine {
   constructor() {
     this.poseLandmarker = null;
@@ -131,7 +86,6 @@ export class VisionEngine {
     this.ready = false;
     this.engineInfo = "Hazır";
 
-    // One-Euro Yumuşatıcılar (2B ve 3B ayrı!)
     this.poseSmoother = new LandmarkSmoother("balanced");
     this.poseWorldSmoother = new LandmarkSmoother("balanced");
     this.handSmoothers = {
@@ -139,10 +93,14 @@ export class VisionEngine {
       "Sol El": new LandmarkSmoother("balanced"),
     };
 
-    this.sparks = new SparkSystem();
     this.lastTimestampMs = 0;
 
-    // Vücut & Egzersiz durumu
+    // Son algılama önbelleği (kare atlamadan hızlı 60 FPS çizim için)
+    this.cachedPose = { hud: null, world: null, drawLms: null, opacity: 0 };
+    this.cachedHands = { hud: null, drawList: [], commandCandidate: null, commandAnchor: null };
+    this.cachedMotion = { hud: null, box: null };
+    this.frameCounter = 0;
+
     this.poseState = {
       rightWristX: [],
       leftWristX: [],
@@ -154,15 +112,12 @@ export class VisionEngine {
       sticky: new Map(),
     };
 
-    // El durumu
     this.handState = {
       trails: { "Sağ El": [], "Sol El": [] },
       lastSwipeTs: { "Sağ El": 0, "Sol El": 0 },
       stickySwipes: new Map(),
-      prevTips: { "Sağ El": null, "Sol El": null },
     };
 
-    // Eller serbest jest tutma
     this.holdAction = {
       gesture: null,
       startedAt: 0,
@@ -170,9 +125,8 @@ export class VisionEngine {
       holdDurationMs: 1300,
     };
 
-    // Genel hareket (MOG-benzeri uyarlamalı arka plan)
-    this.MOTION_W = 160;
-    this.MOTION_H = 90;
+    this.MOTION_W = 128;
+    this.MOTION_H = 72;
     this.motionCanvas = document.createElement("canvas");
     this.motionCanvas.width = this.MOTION_W;
     this.motionCanvas.height = this.MOTION_H;
@@ -198,6 +152,7 @@ export class VisionEngine {
     this.motionState.warmup = 15;
     this.motionState.prevCentroid = null;
     this.motionState.smoothedIntensity = 0;
+    this.cachedMotion.box = null;
   }
 
   resetCounters() {
@@ -213,13 +168,12 @@ export class VisionEngine {
     this.handState.trails["Sağ El"] = [];
     this.handState.trails["Sol El"] = [];
     this.handState.stickySwipes.clear();
-    this.sparks.clear();
   }
 
   async init(onProgress) {
     if (this.ready) return this.engineInfo;
 
-    onProgress?.("WASM & yapay zeka motoru kontrol ediliyor...");
+    onProgress?.("Yapay zeka motoru hazırlanıyor...");
     const [wasmCheck, poseUrl, gestureUrl] = await Promise.all([
       pickAvailableUrl(`${LOCAL_WASM}/vision_wasm_internal.js`, FALLBACK_WASM),
       pickAvailableUrl(LOCAL_POSE_MODEL, FALLBACK_POSE_MODEL),
@@ -282,10 +236,11 @@ export class VisionEngine {
     const tsMs = Math.max(Math.round(nowPerf), this.lastTimestampMs + 1);
     this.lastTimestampMs = tsMs;
     const nowSec = tsMs / 1000;
+    this.frameCounter++;
 
-    const { mode, mirror, zoom, brightness, showSkeleton, gestureControl, sensitivity, alarm, voice, roiRect } = opts;
+    const { mode, mirror, zoom, brightness, showSkeleton, roiRect } = opts;
 
-    // 1) Video kare çizimi (Zoom + Parlaklık + Ayna)
+    // 1) Videoyu donanım hızlandırmalı çiz (sıfır gereksiz filtre)
     ctx.save();
     if (brightness !== 100) {
       ctx.filter = `brightness(${brightness}%)`;
@@ -302,52 +257,66 @@ export class VisionEngine {
     ctx.drawImage(videoEl, cropX, cropY, cropW, cropH, 0, 0, w, h);
     ctx.restore();
 
-    const telemetry = {
-      pose: null,
-      poseWorld: null,
-      hands: null,
-      motion: null,
-    };
+    // 2) 'all' modunda FPS'i 2 katına çıkarmak için Vücut ve El modellerini sırayla (interleaved)
+    // çalıştırıp önbellekten her karede kesintisiz çiziyoruz; tekli modlarda her karede çalışır.
+    const runPoseNow = mode === "pose" || (mode === "all" && this.frameCounter % 2 === 0);
+    const runHandNow = mode === "hand" || (mode === "all" && this.frameCounter % 2 === 1);
+    const runMotionNow = mode === "motion" || (mode === "all" && this.frameCounter % 2 === 0);
 
-    if (mode === "all" || mode === "pose") {
-      const pOut = this._processPose(videoEl, ctx, tsMs, nowSec, nowPerf, w, h, opts, callbacks);
-      telemetry.pose = pOut.hud;
-      telemetry.poseWorld = pOut.world;
+    if (runPoseNow) {
+      this._detectPose(videoEl, tsMs, nowSec, nowPerf, opts, callbacks);
+    }
+    if (runHandNow) {
+      this._detectHands(videoEl, tsMs, nowSec, nowPerf, w, h, opts, callbacks);
+    }
+    if (runMotionNow) {
+      this._detectMotion(videoEl, w, h, nowPerf, opts, mode === "motion" || roiRect !== null, callbacks);
     }
 
-    if (mode === "all" || mode === "hand") {
-      telemetry.hands = this._processHands(videoEl, ctx, tsMs, nowSec, nowPerf, w, h, opts, callbacks);
+    // 3) Hızlı toplu (batched) çizim — sıfır shadowBlur, sıfır lag!
+    if ((mode === "all" || mode === "pose") && showSkeleton && this.cachedPose.drawLms) {
+      this._drawPoseFast(ctx, this.cachedPose.drawLms, this.cachedPose.opacity, w, h, mirror, zoom);
     }
 
-    if (mode === "all" || mode === "motion") {
-      telemetry.motion = this._processMotion(
-        videoEl,
-        ctx,
-        w,
-        h,
-        nowPerf,
-        opts,
-        mode === "motion" || roiRect !== null,
-        callbacks
-      );
+    if ((mode === "all" || mode === "hand") && showSkeleton) {
+      for (const item of this.cachedHands.drawList) {
+        this._drawHandFast(ctx, item.lms, item.opacity, item.side, item.trail, item.pinching, w, h, mirror, zoom);
+      }
+      if (this.cachedHands.commandCandidate && this.cachedHands.commandAnchor) {
+        this._handleGestureHold(
+          ctx,
+          this.cachedHands.commandCandidate,
+          this.cachedHands.commandAnchor.x,
+          this.cachedHands.commandAnchor.y,
+          nowPerf,
+          opts,
+          callbacks
+        );
+      } else {
+        this.holdAction.gesture = null;
+      }
     }
 
-    // Parçacık izleri
-    if (showSkeleton) {
-      this.sparks.updateAndDraw(ctx);
+    if ((mode === "motion" || roiRect !== null) && this.cachedMotion.box) {
+      const b = this.cachedMotion.box;
+      this._drawMotionOverlay(ctx, b.x, b.y, b.bw, b.bh, b.cx, b.cy, b.prev);
     }
 
-    // ROI güvenlik bölgesi
     if (roiRect) {
       this._drawRoiBox(ctx, roiRect, w, h);
     }
 
-    return telemetry;
+    return {
+      pose: mode === "all" || mode === "pose" ? this.cachedPose.hud : null,
+      poseWorld: mode === "all" || mode === "pose" ? this.cachedPose.world : null,
+      hands: mode === "all" || mode === "hand" ? this.cachedHands.hud : null,
+      motion: mode === "all" || mode === "motion" ? this.cachedMotion.hud : null,
+    };
   }
 
   _detectWave(history, nowSec, minAmp) {
     const recent = history.filter((p) => nowSec - p.t <= 1.0).map((p) => p.x);
-    if (recent.length < 8) return false;
+    if (recent.length < 7) return false;
     if (Math.max(...recent) - Math.min(...recent) < Math.max(0.045, minAmp)) return false;
 
     let dir = 0;
@@ -362,7 +331,7 @@ export class VisionEngine {
     return reversals >= 2;
   }
 
-  _processPose(videoEl, ctx, tsMs, nowSec, nowPerf, w, h, opts, callbacks) {
+  _detectPose(videoEl, tsMs, nowSec, nowPerf, opts, callbacks) {
     const result = this.poseLandmarker.detectForVideo(videoEl, tsMs);
     const rawLms = result.landmarks?.[0] || null;
     const rawWorld = result.worldLandmarks?.[0] || null;
@@ -370,37 +339,22 @@ export class VisionEngine {
     const smoothed = this.poseSmoother.update(rawLms, nowSec, nowPerf);
     const smoothedWorld = this.poseWorldSmoother.update(rawWorld, nowSec, nowPerf);
 
-    if (!smoothed.landmarks) {
-      return {
-        hud: {
-          detected: false,
-          actions: ["Kişi bekleniyor..."],
-          squatCount: this.poseState.squatCount,
-          jackCount: this.poseState.jackCount,
-          tiltDeg: 0,
-        },
-        world: null,
+    this.cachedPose.drawLms = smoothed.landmarks;
+    this.cachedPose.opacity = smoothed.opacity;
+    this.cachedPose.world = smoothedWorld.landmarks;
+
+    if (!smoothed.landmarks || !smoothed.active) {
+      this.cachedPose.hud = {
+        detected: false,
+        actions: ["Kişi bekleniyor..."],
+        squatCount: this.poseState.squatCount,
+        jackCount: this.poseState.jackCount,
+        tiltDeg: 0,
       };
+      return;
     }
 
     const lms = smoothed.landmarks;
-    if (opts.showSkeleton) {
-      this._drawSmoothPose(ctx, lms, smoothed.opacity, w, h, opts.mirror, opts.zoom);
-    }
-
-    if (!smoothed.active) {
-      return {
-        hud: {
-          detected: false,
-          actions: ["Kişi bekleniyor..."],
-          squatCount: this.poseState.squatCount,
-          jackCount: this.poseState.jackCount,
-          tiltDeg: 0,
-        },
-        world: smoothedWorld.landmarks,
-      };
-    }
-
     const uRightSh = lms[12], uRightEl = lms[14], uRightWr = lms[16];
     const uLeftSh = lms[11], uLeftEl = lms[13], uLeftWr = lms[15];
     const nose = lms[0];
@@ -445,7 +399,7 @@ export class VisionEngine {
 
     if (rightVis && uRightWr.y < uRightEl.y + 0.08) {
       this.poseState.rightWristX.push({ t: nowSec, x: uRightWr.x });
-      if (this.poseState.rightWristX.length > 24) this.poseState.rightWristX.shift();
+      if (this.poseState.rightWristX.length > 20) this.poseState.rightWristX.shift();
       if (this._detectWave(this.poseState.rightWristX, nowSec, 0.18 * shoulderW)) {
         this.poseState.sticky.set("Sağ Elle El Sallama", nowSec + 0.9);
       }
@@ -455,7 +409,7 @@ export class VisionEngine {
 
     if (leftVis && uLeftWr.y < uLeftEl.y + 0.08) {
       this.poseState.leftWristX.push({ t: nowSec, x: uLeftWr.x });
-      if (this.poseState.leftWristX.length > 24) this.poseState.leftWristX.shift();
+      if (this.poseState.leftWristX.length > 20) this.poseState.leftWristX.shift();
       if (this._detectWave(this.poseState.leftWristX, nowSec, 0.18 * shoulderW)) {
         this.poseState.sticky.set("Sol Elle El Sallama", nowSec + 0.9);
       }
@@ -492,10 +446,10 @@ export class VisionEngine {
     const torsoX = 0.5 * (uLeftSh.x + uRightSh.x);
     const torsoY = 0.5 * (uLeftSh.y + uRightSh.y);
     this.poseState.torsoHist.push({ t: nowSec, x: torsoX, y: torsoY });
-    if (this.poseState.torsoHist.length > 14) this.poseState.torsoHist.shift();
+    if (this.poseState.torsoHist.length > 12) this.poseState.torsoHist.shift();
 
-    if (this.poseState.torsoHist.length >= 5) {
-      const ref = this.poseState.torsoHist[this.poseState.torsoHist.length - 5];
+    if (this.poseState.torsoHist.length >= 4) {
+      const ref = this.poseState.torsoHist[this.poseState.torsoHist.length - 4];
       const dt = Math.max(0.05, nowSec - ref.t);
       const vx = (torsoX - ref.x) / dt;
       const vy = (torsoY - ref.y) / dt;
@@ -516,70 +470,59 @@ export class VisionEngine {
     if (actions.length === 0) actions.push("Duruş Sabit");
     else callbacks.onEvent?.(`Vücut: ${actions[0]}`);
 
-    return {
-      hud: {
-        detected: true,
-        actions,
-        squatCount: this.poseState.squatCount,
-        jackCount: this.poseState.jackCount,
-        tiltDeg: Math.round(tiltDeg),
-      },
-      world: smoothedWorld.landmarks,
+    this.cachedPose.hud = {
+      detected: true,
+      actions,
+      squatCount: this.poseState.squatCount,
+      jackCount: this.poseState.jackCount,
+      tiltDeg: Math.round(tiltDeg),
     };
   }
 
-  _drawSmoothPose(ctx, lms, opacity, w, h, mirror, zoom) {
+  /**
+   * Süper hızlı toplu (batched) iskelet çizimi:
+   * Tüm çubuklar tek path'te 2 çizim çağrısıyla çizilir (net + hafif ışıklı, 0 FPS kaybı!).
+   */
+  _drawPoseFast(ctx, lms, opacity, w, h, mirror, zoom) {
     ctx.save();
     ctx.globalAlpha = opacity;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // 1) Dış parlama (soft neon bloom) katmanı
-    ctx.shadowColor = "rgba(0, 224, 192, 0.75)";
-    ctx.shadowBlur = 14;
-    for (const [a, b] of POSE_CONNECTIONS) {
+    // Tüm çubukları tek path'te topla
+    ctx.beginPath();
+    for (let i = 0; i < POSE_CONNECTIONS.length; i++) {
+      const [a, b] = POSE_CONNECTIONS[i];
       const lmA = lms[a], lmB = lms[b];
-      if (lmA.visibility < 0.42 || lmB.visibility < 0.42) continue;
-      const ax = this.toScreenX(lmA.x, w, mirror, zoom);
-      const ay = this.toScreenY(lmA.y, h, zoom);
-      const bx = this.toScreenX(lmB.x, w, mirror, zoom);
-      const by = this.toScreenY(lmB.y, h, zoom);
-
-      const grad = ctx.createLinearGradient(ax, ay, bx, by);
-      grad.addColorStop(0, "rgba(0, 232, 195, 0.92)");
-      grad.addColorStop(1, "rgba(56, 189, 248, 0.92)");
-
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = 3.6;
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
-      ctx.stroke();
+      if (lmA.visibility < 0.45 || lmB.visibility < 0.45) continue;
+      ctx.moveTo(this.toScreenX(lmA.x, w, mirror, zoom), this.toScreenY(lmA.y, h, zoom));
+      ctx.lineTo(this.toScreenX(lmB.x, w, mirror, zoom), this.toScreenY(lmB.y, h, zoom));
     }
 
-    // 2) Eklem noktaları (ışıklı halka + beyaz çekirdek)
-    ctx.shadowBlur = 10;
-    const keyJoints = new Set([0, 11, 12, 15, 16, 23, 24]);
+    // 1. geçiş: hafif yumuşak dış hare (shadowBlur kullanmadan 50x hızlı!)
+    ctx.strokeStyle = "rgba(0, 224, 184, 0.28)";
+    ctx.lineWidth = 8;
+    ctx.stroke();
+
+    // 2. geçiş: net, parlak ana çubuklar
+    ctx.strokeStyle = "#00e8c2";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Eklem noktaları (koyu kenarlıklı net noktalar)
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = "#0b121e";
     for (let i = 0; i < lms.length; i++) {
       const lm = lms[i];
-      if (lm.visibility < 0.42) continue;
-      if (i > 0 && i < 11) continue; // Yüzdeki gereksiz küçük noktaları sadeleştir
+      if (lm.visibility < 0.45) continue;
       const x = this.toScreenX(lm.x, w, mirror, zoom);
       const y = this.toScreenY(lm.y, h, zoom);
-      const isWrist = i === 15 || i === 16;
-
-      if (keyJoints.has(i)) {
-        ctx.beginPath();
-        ctx.arc(x, y, isWrist ? 9 : 7, 0, Math.PI * 2);
-        ctx.strokeStyle = isWrist ? "rgba(255, 200, 65, 0.75)" : "rgba(0, 232, 195, 0.55)";
-        ctx.lineWidth = 1.8;
-        ctx.stroke();
-      }
-
+      const r = KEY_POSE_JOINTS.has(i) ? 5.2 : 3.4;
       ctx.beginPath();
-      ctx.arc(x, y, isWrist ? 4.8 : keyJoints.has(i) ? 4 : 3, 0, Math.PI * 2);
-      ctx.fillStyle = isWrist ? "#ffd166" : "#ffffff";
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = i === 15 || i === 16 ? "#ffcf40" : "#ffffff";
       ctx.fill();
+      ctx.stroke();
     }
 
     ctx.restore();
@@ -596,8 +539,8 @@ export class VisionEngine {
   }
 
   _detectSwipe(sideTr, trail, nowSec) {
-    if (trail.length < 6 || nowSec - this.handState.lastSwipeTs[sideTr] < 0.75) return null;
-    const ref = trail[trail.length - 6];
+    if (trail.length < 5 || nowSec - this.handState.lastSwipeTs[sideTr] < 0.75) return null;
+    const ref = trail[trail.length - 5];
     const cur = trail[trail.length - 1];
     const dt = nowSec - ref.t;
     if (dt <= 0.04 || dt > 0.45) return null;
@@ -605,14 +548,14 @@ export class VisionEngine {
     const dx = cur.sx - ref.sx;
     const dy = cur.sy - ref.sy;
 
-    if (Math.abs(dx) > 0.23 && Math.abs(dx) > Math.abs(dy) * 1.65) {
+    if (Math.abs(dx) > 0.22 && Math.abs(dx) > Math.abs(dy) * 1.65) {
       this.handState.lastSwipeTs[sideTr] = nowSec;
       return {
         dir: dx > 0 ? "right" : "left",
         label: `${sideTr}: ${dx > 0 ? "Sağa Kaydır" : "Sola Kaydır"}`,
       };
     }
-    if (Math.abs(dy) > 0.23 && Math.abs(dy) > Math.abs(dx) * 1.65) {
+    if (Math.abs(dy) > 0.22 && Math.abs(dy) > Math.abs(dx) * 1.65) {
       this.handState.lastSwipeTs[sideTr] = nowSec;
       return {
         dir: dy > 0 ? "down" : "up",
@@ -634,29 +577,25 @@ export class VisionEngine {
       return;
     }
 
-    const elapsed = nowPerf - this.holdAction.startedAt;
-    const progress = Math.min(1, elapsed / this.holdAction.holdDurationMs);
+    const progress = Math.min(1, (nowPerf - this.holdAction.startedAt) / this.holdAction.holdDurationMs);
 
     ctx.save();
     ctx.beginPath();
-    ctx.arc(anchorX, anchorY - 48, 24, 0, Math.PI * 2);
+    ctx.arc(anchorX, anchorY - 46, 23, 0, Math.PI * 2);
     ctx.fillStyle = "rgba(8, 13, 22, 0.82)";
     ctx.fill();
 
     ctx.beginPath();
-    ctx.arc(anchorX, anchorY - 48, 21, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
+    ctx.arc(anchorX, anchorY - 46, 20, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
     ctx.strokeStyle = command === "Victory" ? "#00ffd0" : "#ff6b6b";
-    ctx.shadowColor = ctx.strokeStyle;
-    ctx.shadowBlur = 12;
     ctx.lineWidth = 4;
     ctx.lineCap = "round";
     ctx.stroke();
 
-    ctx.shadowBlur = 0;
     ctx.fillStyle = "#ffffff";
     ctx.font = "bold 14px Inter, Segoe UI, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(command === "Victory" ? "📷" : "⏺", anchorX, anchorY - 43);
+    ctx.fillText(command === "Victory" ? "📷" : "⏺", anchorX, anchorY - 41);
     ctx.restore();
 
     if (progress >= 1) {
@@ -667,7 +606,7 @@ export class VisionEngine {
     }
   }
 
-  _processHands(videoEl, ctx, tsMs, nowSec, nowPerf, w, h, opts, callbacks) {
+  _detectHands(videoEl, tsMs, nowSec, nowPerf, w, h, opts, callbacks) {
     const result = this.gestureRecognizer.recognizeForVideo(videoEl, tsMs);
 
     for (const [ev, exp] of this.handState.stickySwipes.entries()) {
@@ -676,6 +615,7 @@ export class VisionEngine {
 
     const seenSides = new Set();
     const handsHud = [];
+    const drawList = [];
     let totalFingers = 0;
     let commandCandidate = null;
     let commandAnchor = null;
@@ -687,7 +627,6 @@ export class VisionEngine {
         const sideTr = rawSide === "Right" ? "Sol El" : "Sağ El";
         seenSides.add(sideTr);
 
-        // One-Euro filtresi ile el noktalarını yumuşat
         const sm = this.handSmoothers[sideTr].update(rawLms, nowSec, nowPerf);
         const lms = sm.landmarks;
 
@@ -732,17 +671,7 @@ export class VisionEngine {
         const sy = lms[0].y;
         const trail = this.handState.trails[sideTr];
         trail.push({ t: nowSec, sx, sy });
-        if (trail.length > 16) trail.shift();
-
-        // Parmak ucu hızına göre yumuşak kıvılcım yayılımı
-        const tipX = this.toScreenX(lms[8].x, w, opts.mirror, opts.zoom);
-        const tipY = this.toScreenY(lms[8].y, h, opts.zoom);
-        const prevTip = this.handState.prevTips[sideTr];
-        if (prevTip && opts.showSkeleton) {
-          const speed = Math.hypot((tipX - prevTip.x) / w, (tipY - prevTip.y) / h);
-          this.sparks.emit(tipX, tipY, sideTr === "Sağ El" ? "#ffb703" : "#c084fc", speed);
-        }
-        this.handState.prevTips[sideTr] = { x: tipX, y: tipY };
+        if (trail.length > 14) trail.shift();
 
         const swipe = this._detectSwipe(sideTr, trail, nowSec);
         if (swipe) {
@@ -755,9 +684,13 @@ export class VisionEngine {
           callbacks.onEvent?.(`${sideTr}: ${gestureTr}`);
         }
 
-        if (opts.showSkeleton) {
-          this._drawSmoothHand(ctx, lms, sm.opacity, sideTr, trail, pinching, w, h, opts.mirror, opts.zoom);
-        }
+        drawList.push({
+          lms,
+          opacity: sm.opacity,
+          side: sideTr,
+          trail: [...trail],
+          pinching,
+        });
 
         handsHud.push({
           side: sideTr,
@@ -768,126 +701,102 @@ export class VisionEngine {
       }
     }
 
-    // Görünmeyen elleri yumuşak sönmeyle (fade-out) çiz
     for (const sideName of ["Sağ El", "Sol El"]) {
       if (!seenSides.has(sideName)) {
         const persisted = this.handSmoothers[sideName].getPersisted(nowPerf);
-        if (persisted.landmarks && opts.showSkeleton) {
-          this._drawSmoothHand(
-            ctx,
-            persisted.landmarks,
-            persisted.opacity,
-            sideName,
-            this.handState.trails[sideName],
-            false,
-            w,
-            h,
-            opts.mirror,
-            opts.zoom
-          );
+        if (persisted.landmarks) {
+          drawList.push({
+            lms: persisted.landmarks,
+            opacity: persisted.opacity,
+            side: sideName,
+            trail: [...this.handState.trails[sideName]],
+            pinching: false,
+          });
         } else {
           this.handState.trails[sideName].length = 0;
-          this.handState.prevTips[sideName] = null;
         }
       }
     }
 
-    if (commandCandidate && commandAnchor) {
-      this._handleGestureHold(ctx, commandCandidate, commandAnchor.x, commandAnchor.y, nowPerf, opts, callbacks);
-    } else {
-      this.holdAction.gesture = null;
-    }
-
-    return {
-      detected: handsHud.length > 0,
-      hands: handsHud,
-      totalFingers,
-      swipes: Array.from(this.handState.stickySwipes.keys()),
+    this.cachedHands = {
+      hud: {
+        detected: handsHud.length > 0,
+        hands: handsHud,
+        totalFingers,
+        swipes: Array.from(this.handState.stickySwipes.keys()),
+      },
+      drawList,
+      commandCandidate,
+      commandAnchor,
     };
   }
 
-  _drawSmoothHand(ctx, lms, opacity, sideTr, trail, pinching, w, h, mirror, zoom) {
-    const primary = sideTr === "Sağ El" ? "#ffb703" : "#c084fc";
-    const secondary = sideTr === "Sağ El" ? "#fb7185" : "#38bdf8";
+  _drawHandFast(ctx, lms, opacity, sideTr, trail, pinching, w, h, mirror, zoom) {
+    const color = sideTr === "Sağ El" ? "#ffb02e" : "#c87dff";
+    const glow = sideTr === "Sağ El" ? "rgba(255, 176, 46, 0.28)" : "rgba(200, 125, 255, 0.28)";
 
     ctx.save();
     ctx.globalAlpha = opacity;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Pürüzsüz eğrisel bilek izi
-    if (trail.length >= 3) {
-      for (let i = 1; i < trail.length - 1; i++) {
-        const p0x = (0.5 + (trail[i - 1].sx - 0.5) * zoom) * w;
-        const p0y = (0.5 + (trail[i - 1].sy - 0.5) * zoom) * h;
-        const p1x = (0.5 + (trail[i].sx - 0.5) * zoom) * w;
-        const p1y = (0.5 + (trail[i].sy - 0.5) * zoom) * h;
-        const p2x = (0.5 + (trail[i + 1].sx - 0.5) * zoom) * w;
-        const p2y = (0.5 + (trail[i + 1].sy - 0.5) * zoom) * h;
-
-        ctx.beginPath();
-        ctx.moveTo((p0x + p1x) * 0.5, (p0y + p1y) * 0.5);
-        ctx.quadraticCurveTo(p1x, p1y, (p1x + p2x) * 0.5, (p1y + p2y) * 0.5);
-        ctx.strokeStyle = primary;
-        ctx.globalAlpha = opacity * (i / trail.length) * 0.7;
-        ctx.lineWidth = Math.max(1.5, (5.5 * i) / trail.length);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = opacity;
-    }
-
-    // Işıltılı el iskeleti
-    ctx.shadowColor = primary;
-    ctx.shadowBlur = 11;
-    for (const [a, b] of HAND_CONNECTIONS) {
-      const ax = this.toScreenX(lms[a].x, w, mirror, zoom);
-      const ay = this.toScreenY(lms[a].y, h, zoom);
-      const bx = this.toScreenX(lms[b].x, w, mirror, zoom);
-      const by = this.toScreenY(lms[b].y, h, zoom);
-
-      const grad = ctx.createLinearGradient(ax, ay, bx, by);
-      grad.addColorStop(0, primary);
-      grad.addColorStop(1, secondary);
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = 2.8;
+    // Yumuşak bilek izi
+    if (trail.length >= 2) {
       ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(bx, by);
+      for (let i = 0; i < trail.length; i++) {
+        const tx = (0.5 + (trail[i].sx - 0.5) * zoom) * w;
+        const ty = (0.5 + (trail[i].sy - 0.5) * zoom) * h;
+        if (i === 0) ctx.moveTo(tx, ty);
+        else ctx.lineTo(tx, ty);
+      }
+      ctx.strokeStyle = glow;
+      ctx.lineWidth = 4;
       ctx.stroke();
     }
 
-    const tips = new Set([4, 8, 12, 16, 20]);
+    // Tüm el çubukları tek path'te
+    ctx.beginPath();
+    for (let i = 0; i < HAND_CONNECTIONS.length; i++) {
+      const [a, b] = HAND_CONNECTIONS[i];
+      ctx.moveTo(this.toScreenX(lms[a].x, w, mirror, zoom), this.toScreenY(lms[a].y, h, zoom));
+      ctx.lineTo(this.toScreenX(lms[b].x, w, mirror, zoom), this.toScreenY(lms[b].y, h, zoom));
+    }
+    ctx.strokeStyle = glow;
+    ctx.lineWidth = 7;
+    ctx.stroke();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+
+    // Eklem noktaları
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "#0b121e";
     for (let i = 0; i < lms.length; i++) {
       const x = this.toScreenX(lms[i].x, w, mirror, zoom);
       const y = this.toScreenY(lms[i].y, h, zoom);
-      const isTip = tips.has(i);
-      if (isTip) {
-        ctx.beginPath();
-        ctx.arc(x, y, 7.5, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(0, 255, 195, 0.55)";
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
+      const isTip = HAND_TIPS.has(i);
       ctx.beginPath();
-      ctx.arc(x, y, isTip ? 4.2 : 2.8, 0, Math.PI * 2);
-      ctx.fillStyle = isTip ? "#00ffd0" : "#ffffff";
+      ctx.arc(x, y, isTip ? 4.8 : 3, 0, Math.PI * 2);
+      ctx.fillStyle = isTip ? "#00ffb8" : "#ffffff";
       ctx.fill();
+      ctx.stroke();
     }
 
     if (pinching) {
       const mx = (this.toScreenX(lms[4].x, w, mirror, zoom) + this.toScreenX(lms[8].x, w, mirror, zoom)) * 0.5;
       const my = (this.toScreenY(lms[4].y, h, zoom) + this.toScreenY(lms[8].y, h, zoom)) * 0.5;
       ctx.beginPath();
-      ctx.arc(mx, my, 16, 0, Math.PI * 2);
+      ctx.arc(mx, my, 15, 0, Math.PI * 2);
       ctx.strokeStyle = "#00ffe0";
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.4;
       ctx.stroke();
     }
 
     ctx.restore();
   }
 
-  _processMotion(videoEl, ctx, w, h, nowPerf, opts, drawBoxes, callbacks) {
+  _detectMotion(videoEl, w, h, nowPerf, opts, shouldDrawBox, callbacks) {
     const mw = this.MOTION_W;
     const mh = this.MOTION_H;
     this.motionCtx.save();
@@ -920,7 +829,11 @@ export class VisionEngine {
         const gray = 0.299 * imgData[p] + 0.587 * imgData[p + 1] + 0.114 * imgData[p + 2];
         this.motionState.bgGray[i] = this.motionState.bgGray[i] * 0.8 + gray * 0.2;
       }
-      return { detected: false, intensity: 0, direction: "Kalibre ediliyor..." };
+      this.cachedMotion = {
+        hud: { detected: false, intensity: 0, direction: "Kalibre ediliyor..." },
+        box: null,
+      };
+      return;
     }
 
     const roi = opts.roiRect;
@@ -931,7 +844,7 @@ export class VisionEngine {
     const inspected = Math.max(1, (xEnd - xStart) * (yEnd - yStart));
 
     const diffThreshold = 46 - opts.sensitivity * 3.2;
-    const minActive = Math.max(12, Math.round(inspected * (0.012 - opts.sensitivity * 0.001)));
+    const minActive = Math.max(10, Math.round(inspected * (0.012 - opts.sensitivity * 0.001)));
 
     let activeCount = 0;
     let sumX = 0;
@@ -965,6 +878,7 @@ export class VisionEngine {
     const detected = activeCount >= minActive;
 
     let direction = "Sabit";
+    let box = null;
     if (detected) {
       const cx = (sumX / activeCount) * (w / mw);
       const cy = (sumY / activeCount) * (h / mh);
@@ -989,12 +903,16 @@ export class VisionEngine {
         playAlarmSound();
       }
 
-      if (drawBoxes) {
-        const bx = minX * (w / mw);
-        const by = minY * (h / mh);
-        const bw = Math.max(24, (maxX - minX) * (w / mw));
-        const bh = Math.max(24, (maxY - minY) * (h / mh));
-        this._drawMotionOverlay(ctx, bx, by, bw, bh, cx, cy, prev);
+      if (shouldDrawBox) {
+        box = {
+          x: minX * (w / mw),
+          y: minY * (h / mh),
+          bw: Math.max(24, (maxX - minX) * (w / mw)),
+          bh: Math.max(24, (maxY - minY) * (h / mh)),
+          cx,
+          cy,
+          prev,
+        };
         callbacks.onEvent?.(roi ? `Güvenlik Alanı: ${direction}` : `Hareket: ${direction}`);
       }
       this.motionState.prevCentroid = { x: cx, y: cy };
@@ -1002,7 +920,10 @@ export class VisionEngine {
       this.motionState.prevCentroid = null;
     }
 
-    return { detected, intensity: pct, direction };
+    this.cachedMotion = {
+      hud: { detected, intensity: pct, direction },
+      box,
+    };
   }
 
   _drawMotionOverlay(ctx, x, y, bw, bh, cx, cy, prev) {
@@ -1013,8 +934,6 @@ export class VisionEngine {
 
     const c = Math.max(14, Math.min(28, bw / 4, bh / 4));
     ctx.strokeStyle = "#38bdf8";
-    ctx.shadowColor = "#38bdf8";
-    ctx.shadowBlur = 10;
     ctx.lineWidth = 3.2;
     ctx.beginPath();
     ctx.moveTo(x, y + c); ctx.lineTo(x, y); ctx.lineTo(x + c, y);

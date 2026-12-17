@@ -5,7 +5,7 @@ import * as THREE from "three";
  * Arka planda canlı hareket enerjisine ve fare hareketine tepki veren
  * hafif Three.js 3B nöral parçacık dalga alanı.
  */
-export function ThreeBackdrop({ motionIntensityRef }) {
+export function ThreeBackdrop({ motionIntensityRef, pausedRef }) {
   const mountRef = useRef(null);
 
   useEffect(() => {
@@ -28,13 +28,13 @@ export function ThreeBackdrop({ motionIntensityRef }) {
     );
     camera.position.set(0, 2.2, 7.5);
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setPixelRatio(1);
     renderer.setSize(window.innerWidth, window.innerHeight);
     container.appendChild(renderer.domElement);
 
-    // 3B dalgalanan parçacık ızgarası
-    const cols = 38;
-    const rows = 22;
+    // Hafif 3B dalgalanan parçacık ızgarası
+    const cols = 26;
+    const rows = 16;
     const count = cols * rows;
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
@@ -94,10 +94,16 @@ export function ThreeBackdrop({ motionIntensityRef }) {
     window.addEventListener("resize", onResize);
 
     let rafId = 0;
+    let lastDraw = 0;
     const clock = new THREE.Clock();
 
-    const animate = () => {
+    const animate = (now) => {
       rafId = requestAnimationFrame(animate);
+      // Kamera çalışırken GPU önceliğini kameraya bırak (düşük FPS tazeleme)
+      const interval = pausedRef?.current ? 120 : 40;
+      if (now - lastDraw < interval) return;
+      lastDraw = now;
+
       const t = clock.getElapsedTime();
       const energy = Math.min(1, (motionIntensityRef?.current || 0) / 100);
       const amp = 0.24 + energy * 0.52;

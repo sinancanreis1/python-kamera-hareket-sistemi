@@ -81,6 +81,7 @@ export default function App() {
   const poseWorldRef = useRef(null);
   const motionIntensityRef = useRef(0);
   const mirrorRef = useRef(true);
+  const runningRef = useRef(false);
   const optsRef = useRef({});
   const roiDragStartRef = useRef(null);
 
@@ -149,6 +150,7 @@ export default function App() {
 
   // Her render'da optsRef güncelle (60fps döngü her zaman güncel ayarları görsün)
   mirrorRef.current = mirror;
+  runningRef.current = running;
   optsRef.current = {
     mode,
     mirror,
@@ -394,7 +396,7 @@ export default function App() {
         engine.resetMotionBackground();
         setRunning(true);
 
-        const ctx = canvasEl.getContext("2d");
+        const ctx = canvasEl.getContext("2d", { alpha: false, desynchronized: true });
         let lastVideoTime = -1;
         let prevPerf = performance.now();
         let fpsSmooth = 0;
@@ -565,8 +567,8 @@ export default function App() {
 
   return (
     <div className="relative min-h-screen flex flex-col">
-      {/* Three.js 3B Etkileşimli Arka Plan */}
-      <ThreeBackdrop motionIntensityRef={motionIntensityRef} />
+      {/* 3B Etkileşimli Arka Plan */}
+      <ThreeBackdrop motionIntensityRef={motionIntensityRef} pausedRef={runningRef} />
 
       <div className="w-full max-w-[1540px] mx-auto px-3 sm:px-5 py-4 flex flex-col gap-4 flex-1">
         {/* Üst Navigasyon Çubuğu */}
@@ -589,14 +591,16 @@ export default function App() {
               />
             </div>
             <div>
-              <h1 className="text-base font-bold tracking-tight flex items-center gap-2">
-                VİZYON AI
-                <Badge variant="active" className="text-[10px] py-0">
-                  1€ Akıcı Takip
-                </Badge>
+              <h1 className="text-[15px] font-bold tracking-tight flex items-center gap-2 text-white">
+                Hareket &amp; Jest Algılama
+                {running && (
+                  <Badge variant="active" className="text-[10px] py-0">
+                    CANLI
+                  </Badge>
+                )}
               </h1>
               <p className="text-[11px] text-muted-foreground">
-                Three.js 3B İskelet • MediaPipe 1.4 • Akıllı Güvenlik Kamerası
+                Gerçek Zamanlı Vücut, El ve Hareket Takibi
               </p>
             </div>
           </div>
@@ -765,7 +769,7 @@ export default function App() {
                         </h2>
                         <p className="text-sm text-muted-foreground leading-relaxed">
                           {errorMsg ||
-                            "One-Euro akıcı nokta yumuşatma, canlı 3B Three.js hologram iskelet, el jestleriyle fotoğraf/video kontrolü ve güvenlik bölgesi takibi — %100 cihazınızda çalışır."}
+                            "Canlı vücut iskeleti, 3B hologram, el jestleriyle fotoğraf/video kontrolü ve güvenlik bölgesi takibi — tamamen kendi cihazınızda, yüksek hızda çalışır."}
                         </p>
                       </div>
 
