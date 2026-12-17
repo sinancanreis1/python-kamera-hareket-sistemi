@@ -105,10 +105,7 @@ export class VisionEngine {
       rightWristX: [],
       leftWristX: [],
       torsoHist: [],
-      inSquat: false,
-      squatCount: 0,
-      armsUpForJack: false,
-      jackCount: 0,
+      smoothedActivity: 0,
       sticky: new Map(),
     };
 
@@ -122,7 +119,7 @@ export class VisionEngine {
       gesture: null,
       startedAt: 0,
       cooldownUntil: 0,
-      holdDurationMs: 1300,
+      holdDurationMs: 1100,
     };
 
     this.MOTION_W = 128;
@@ -156,13 +153,10 @@ export class VisionEngine {
   }
 
   resetCounters() {
-    this.poseState.squatCount = 0;
-    this.poseState.inSquat = false;
-    this.poseState.jackCount = 0;
-    this.poseState.armsUpForJack = false;
     this.poseState.rightWristX = [];
     this.poseState.leftWristX = [];
     this.poseState.torsoHist = [];
+    this.poseState.smoothedActivity = 0;
     this.poseState.sticky.clear();
 
     this.handState.trails["Sağ El"] = [];
@@ -257,14 +251,14 @@ export class VisionEngine {
     ctx.drawImage(videoEl, cropX, cropY, cropW, cropH, 0, 0, w, h);
     ctx.restore();
 
-    // 2) Seçili modları her karede senkron çalıştır (sıfır ayrışma / sıfır titreme)
+    // 2) Seçili modları çalıştır (genel hareketi 'all' modunda 2 karede bir çalıştırıp FPS'i koruyoruz)
     if (mode === "all" || mode === "pose") {
       this._detectPose(videoEl, tsMs, nowSec, nowPerf, opts, callbacks);
     }
     if (mode === "all" || mode === "hand") {
       this._detectHands(videoEl, tsMs, nowSec, nowPerf, w, h, opts, callbacks);
     }
-    if (mode === "all" || mode === "motion") {
+    if (mode === "motion" || (mode === "all" && this.frameCounter % 2 === 0)) {
       this._detectMotion(videoEl, w, h, nowPerf, opts, mode === "motion" || roiRect !== null, callbacks);
     }
 
@@ -342,8 +336,8 @@ export class VisionEngine {
       this.cachedPose.hud = {
         detected: false,
         actions: ["Kişi bekleniyor..."],
-        squatCount: this.poseState.squatCount,
-        jackCount: this.poseState.jackCount,
+        postureStatus: "Bekleniyor",
+        activityPct: 0,
         tiltDeg: 0,
       };
       return;
@@ -361,20 +355,6 @@ export class VisionEngine {
     const leftVis = uLeftWr.visibility > 0.45 && uLeftSh.visibility > 0.45;
     const rightUp = rightVis && uRightWr.y < uRightSh.y - 0.14 * shoulderW;
     const leftUp = leftVis && uLeftWr.y < uLeftSh.y - 0.14 * shoulderW;
-    const bothDown =
-      rightVis && leftVis &&
-      uRightWr.y > uRightSh.y + 0.35 * shoulderW &&
-      uLeftWr.y > uLeftSh.y + 0.35 * shoulderW;
-
-    if (rightUp && leftUp) {
-      this.poseState.armsUpForJack = true;
-    } else if (bothDown && this.poseState.armsUpForJack) {
-      this.poseState.armsUpForJack = false;
-      this.poseState.jackCount += 1;
-      playTone(760, 0.09, "sine", 0.12);
-      speakTr(`${this.poseState.jackCount}`, opts.voice);
-      callbacks.onEvent?.(`Kol Açma #${this.poseState.jackCount}`);
-    }
 
     let isTPose = false;
     if (rightVis && leftVis) {
@@ -387,7 +367,7 @@ export class VisionEngine {
       if (span > 2.35 * shoulderW && rLvl && lLvl && elLvl) isTPose = true;
     }
 
-    if (isTPose) actions.push("T-Pozu (Kollar Açık)");
+    if (isTPose) actions.push("Kollar İki Yana Açık");
     else if (rightUp && leftUp) actions.push("İki Kol Yukarı");
     else if (rightUp) actions.push("Sağ Kol Yukarı");
     else if (leftUp) actions.push("Sol Kol Yukarı");
@@ -414,48 +394,33 @@ export class VisionEngine {
 
     const tiltDeg =
       (Math.atan2(uLeftSh.y - uRightSh.y, Math.max(1e-4, uLeftSh.x - uRightSh.x)) * 180) / Math.PI;
-    if (tiltDeg > 16) actions.push("Sola Eğilme");
-    else if (tiltDeg < -16) actions.push("Sağa Eğilme");
+    if (tiltDeg > 14) actions.push("Sola Eğilme");
+    else if (tiltDeg < -14) actions.push("Sağa Eğilme");
 
-    const kneeAngles = [];
-    for (const [hI, kI, aI] of [[23, 25, 27], [24, 26, 28]]) {
-      const hip = lms[hI], knee = lms[kI], ankle = lms[aI];
-      if (Math.min(hip.visibility, knee.visibility, ankle.visibility) > 0.55) {
-        kneeAngles.push(angleDeg(hip, knee, ankle));
-      }
-    }
-    if (kneeAngles.length > 0) {
-      const avgKnee = kneeAngles.reduce((a, b) => a + b, 0) / kneeAngles.length;
-      if (avgKnee < 118) {
-        this.poseState.inSquat = true;
-      } else if (avgKnee > 155 && this.poseState.inSquat) {
-        this.poseState.inSquat = false;
-        this.poseState.squatCount += 1;
-        playTone(880, 0.1, "sine", 0.14);
-        speakTr(`Squat ${this.poseState.squatCount}`, opts.voice);
-        callbacks.onEvent?.(`Squat #${this.poseState.squatCount}`);
-      }
-      if (this.poseState.inSquat) actions.push("Çömelme / Squat");
-    }
+    const postureStatus = Math.abs(tiltDeg) <= 10 ? "Dik" : "Eğik";
 
     const torsoX = 0.5 * (uLeftSh.x + uRightSh.x);
     const torsoY = 0.5 * (uLeftSh.y + uRightSh.y);
     this.poseState.torsoHist.push({ t: nowSec, x: torsoX, y: torsoY });
     if (this.poseState.torsoHist.length > 12) this.poseState.torsoHist.shift();
 
+    let rawActivity = 0;
     if (this.poseState.torsoHist.length >= 4) {
       const ref = this.poseState.torsoHist[this.poseState.torsoHist.length - 4];
       const dt = Math.max(0.05, nowSec - ref.t);
       const vx = (torsoX - ref.x) / dt;
       const vy = (torsoY - ref.y) / dt;
+      rawActivity = Math.min(100, Math.hypot(vx, vy) * 140);
+
       if (vy < -0.65 && nose.visibility > 0.5) {
-        this.poseState.sticky.set("Zıplama / Yukarı Hareket", nowSec + 0.7);
+        this.poseState.sticky.set("Yukarı Hareket", nowSec + 0.7);
       } else if (vx > 0.55) {
         this.poseState.sticky.set("Sola Hareket", nowSec + 0.5);
       } else if (vx < -0.55) {
         this.poseState.sticky.set("Sağa Hareket", nowSec + 0.5);
       }
     }
+    this.poseState.smoothedActivity = this.poseState.smoothedActivity * 0.7 + rawActivity * 0.3;
 
     for (const [ev, exp] of this.poseState.sticky.entries()) {
       if (exp < nowSec) this.poseState.sticky.delete(ev);
@@ -468,8 +433,8 @@ export class VisionEngine {
     this.cachedPose.hud = {
       detected: true,
       actions,
-      squatCount: this.poseState.squatCount,
-      jackCount: this.poseState.jackCount,
+      postureStatus,
+      activityPct: Math.round(this.poseState.smoothedActivity),
       tiltDeg: Math.round(tiltDeg),
     };
   }
@@ -582,7 +547,7 @@ export class VisionEngine {
 
     ctx.beginPath();
     ctx.arc(anchorX, anchorY - 46, 20, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
-    ctx.strokeStyle = command === "Victory" ? "#00ffd0" : "#ff6b6b";
+    ctx.strokeStyle = command === "photo" ? "#00ffd0" : "#ff6b6b";
     ctx.lineWidth = 4;
     ctx.lineCap = "round";
     ctx.stroke();
@@ -590,14 +555,19 @@ export class VisionEngine {
     ctx.fillStyle = "#ffffff";
     ctx.font = "bold 14px Inter, Segoe UI, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(command === "Victory" ? "📷" : "⏺", anchorX, anchorY - 41);
+    ctx.fillText(command === "photo" ? "📷" : "⏺", anchorX, anchorY - 41);
     ctx.restore();
 
     if (progress >= 1) {
       this.holdAction.gesture = null;
       this.holdAction.cooldownUntil = nowPerf + 2600;
-      if (command === "Victory") callbacks.onVictoryHold?.();
-      else if (command === "Thumbs_Up") callbacks.onThumbsUpHold?.();
+      if (command === "photo") {
+        speakTr("Fotoğraf çekiliyor", opts.voice);
+        callbacks.onPhotoGesture?.();
+      } else if (command === "record") {
+        speakTr("Video kaydı", opts.voice);
+        callbacks.onRecordGesture?.();
+      }
     }
   }
 
@@ -628,38 +598,44 @@ export class VisionEngine {
         let gestureTr = "Serbest El";
         let conf = 0;
         const topG = result.gestures?.[i]?.[0];
-        if (topG && GESTURE_LABELS_TR[topG.categoryName] && topG.score >= 0.5) {
+        if (topG && GESTURE_LABELS_TR[topG.categoryName] && topG.score >= 0.48) {
           gestureTr = GESTURE_LABELS_TR[topG.categoryName];
           conf = topG.score;
-
-          if (
-            !commandCandidate &&
-            (topG.categoryName === "Victory" || topG.categoryName === "Thumbs_Up") &&
-            topG.score >= 0.62
-          ) {
-            commandCandidate = topG.categoryName;
-            commandAnchor = {
-              x: this.toScreenX(lms[9].x, w, opts.mirror, opts.zoom),
-              y: this.toScreenY(lms[9].y, h, opts.zoom),
-            };
-          }
         }
 
         const { count, flags } = this._countFingers(lms);
         totalFingers += count;
 
         const palmScale = Math.max(1e-4, dist2d(lms[0], lms[5]));
-        const pinching = dist2d(lms[4], lms[8]) / palmScale < 0.34;
+        const pinching = dist2d(lms[4], lms[8]) / palmScale < 0.42;
         const okSign = pinching && flags[2] && flags[3] && flags[4];
 
         if (okSign) {
           gestureTr = "Tamam (OK) İşareti";
-          conf = Math.max(conf, 0.9);
+          conf = Math.max(conf, 0.92);
         } else if (pinching && gestureTr === "Serbest El") {
           gestureTr = "Çimdik / Tutma";
           conf = Math.max(conf, 0.85);
         } else if (gestureTr === "Serbest El") {
           gestureTr = `${count} Parmak`;
+        }
+
+        // Eller serbest komut algılama:
+        // ✌ Zafer İşareti -> Fotoğraf | 👌 Tamam (OK) veya 👍 Başparmak Yukarı -> Video Kaydı
+        if (!commandCandidate) {
+          if (topG && topG.categoryName === "Victory" && topG.score >= 0.55) {
+            commandCandidate = "photo";
+            commandAnchor = {
+              x: this.toScreenX(lms[9].x, w, opts.mirror, opts.zoom),
+              y: this.toScreenY(lms[9].y, h, opts.zoom),
+            };
+          } else if (okSign || (topG && topG.categoryName === "Thumbs_Up" && topG.score >= 0.55)) {
+            commandCandidate = "record";
+            commandAnchor = {
+              x: this.toScreenX(lms[9].x, w, opts.mirror, opts.zoom),
+              y: this.toScreenY(lms[9].y, h, opts.zoom),
+            };
+          }
         }
 
         const sx = opts.mirror ? 1 - lms[0].x : lms[0].x;

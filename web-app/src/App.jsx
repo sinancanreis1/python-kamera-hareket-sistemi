@@ -121,8 +121,8 @@ export default function App() {
   const [poseHud, setPoseHud] = useState({
     detected: false,
     actions: ["Kişi bekleniyor..."],
-    squatCount: 0,
-    jackCount: 0,
+    postureStatus: "Bekleniyor",
+    activityPct: 0,
     tiltDeg: 0,
   });
   const [handsHud, setHandsHud] = useState({
@@ -201,9 +201,9 @@ export default function App() {
     else if (list[0] && !selectedDeviceId) setSelectedDeviceId(list[0].deviceId);
   }, [selectedDeviceId]);
 
-  // Fotoğraf & Geri Sayım
+  // Fotoğraf & Geri Sayım (runningRef kullanarak stale-closure hatasını önler)
   const downloadSnapshot = useCallback(() => {
-    if (!canvasRef.current || !running) {
+    if (!canvasRef.current || !runningRef.current) {
       showToast("Önce kamerayı başlatın");
       return;
     }
@@ -212,16 +212,16 @@ export default function App() {
     playShutterSound();
     const link = document.createElement("a");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    link.download = `vizyon-${stamp}.png`;
+    link.download = `hareket-${stamp}.png`;
     link.href = canvasRef.current.toDataURL("image/png");
     link.click();
     showToast("Fotoğraf indirildi");
     pushEvent("Fotoğraf Çekildi");
-  }, [running, showToast, pushEvent]);
+  }, [showToast, pushEvent]);
 
   const startTimedSnapshot = useCallback(
     (seconds = 3) => {
-      if (!running) {
+      if (!runningRef.current) {
         showToast("Önce kamerayı başlatın");
         return;
       }
@@ -244,7 +244,7 @@ export default function App() {
         }
       }, 1000);
     },
-    [running, showToast, downloadSnapshot]
+    [showToast, downloadSnapshot]
   );
 
   // Video Kayıt
@@ -253,6 +253,7 @@ export default function App() {
       clearInterval(recIntervalRef.current);
       recIntervalRef.current = null;
     }
+    recordingStateRef.current = false;
     setIsRecording(false);
     setRecDuration("00:00");
     playTone(460, 0.12, "sine", 0.12);
@@ -263,7 +264,7 @@ export default function App() {
   }, [pushEvent]);
 
   const startRecording = useCallback(() => {
-    if (!running || !canvasRef.current) {
+    if (!runningRef.current || !canvasRef.current) {
       showToast("Önce kamerayı başlatın");
       return;
     }
@@ -296,7 +297,7 @@ export default function App() {
       const a = document.createElement("a");
       const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
       a.href = url;
-      a.download = `vizyon-kayit-${stamp}.${ext}`;
+      a.download = `hareket-kayit-${stamp}.${ext}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       showToast("Video kaydı indirildi");
@@ -304,6 +305,7 @@ export default function App() {
 
     mediaRecorderRef.current = mr;
     mr.start(250);
+    recordingStateRef.current = true;
     setIsRecording(true);
     const startTs = Date.now();
     playTone(720, 0.1, "sine", 0.12);
@@ -315,7 +317,7 @@ export default function App() {
         `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`
       );
     }, 500);
-  }, [running, showToast, pushEvent]);
+  }, [showToast, pushEvent]);
 
   const recordingStateRef = useRef(false);
   recordingStateRef.current = isRecording;
@@ -333,6 +335,7 @@ export default function App() {
     if (videoRef.current) videoRef.current.srcObject = null;
     poseWorldRef.current = null;
     motionIntensityRef.current = 0;
+    runningRef.current = false;
     setRunning(false);
     setFps("--");
   }, [stopRecording]);
@@ -394,6 +397,7 @@ export default function App() {
         canvasEl.height = videoEl.videoHeight || reqH;
 
         engine.resetMotionBackground();
+        runningRef.current = true;
         setRunning(true);
 
         const ctx = canvasEl.getContext("2d");
@@ -404,16 +408,16 @@ export default function App() {
 
         const callbacks = {
           onEvent: (lbl) => pushEvent(lbl),
-          onVictoryHold: () => {
+          onPhotoGesture: () => {
             showToast("Zafer jesti: 3 sn geri sayımlı fotoğraf!");
             startTimedSnapshot(3);
           },
-          onThumbsUpHold: () => {
+          onRecordGesture: () => {
             if (recordingStateRef.current) {
               stopRecording();
             } else {
               startRecording();
-              showToast("Başparmak jesti: Video kaydı başladı!");
+              showToast("Kayıt jesti: Video kaydı başladı!");
             }
           },
           onSwipeMode: (delta) => {
@@ -975,7 +979,7 @@ export default function App() {
                   onClick={() => {
                     const next = !voice;
                     setVoice(next);
-                    if (next) speakTr("Sesli sayım aktif", true);
+                    if (next) speakTr("Sesli bildirim aktif", true);
                   }}
                 >
                   {voice ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
@@ -1028,7 +1032,7 @@ export default function App() {
               <div className="flex items-center justify-between md:justify-end gap-3">
                 <span className="text-muted-foreground flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-teal-400" />
-                  Jestle Kontrol (✌/👍/⇄)
+                  Jestle Kontrol (✌ Foto • 👌/👍 Video • ⇄ Mod)
                 </span>
                 <Switch
                   checked={gestureControl}
@@ -1065,7 +1069,7 @@ export default function App() {
               </Card>
             </motion.div>
 
-            {/* 2. Vücut Pozu & Egzersiz Kartı */}
+            {/* 2. Vücut & Duruş Analizi Kartı */}
             <motion.div
               initial={{ opacity: 0, x: 16 }}
               animate={{ opacity: 1, x: 0 }}
@@ -1075,7 +1079,7 @@ export default function App() {
                 <CardHeader>
                   <CardTitle>
                     <Activity className="w-3.5 h-3.5" />
-                    Vücut &amp; Egzersiz
+                    Vücut &amp; Duruş
                   </CardTitle>
                   <Badge variant={poseHud.detected ? "active" : "default"}>
                     {poseHud.detected ? "Aktif" : "Bekleniyor"}
@@ -1087,32 +1091,31 @@ export default function App() {
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] p-2.5">
-                      <div className="text-[10px] text-muted-foreground uppercase">Squat</div>
-                      <motion.div
-                        key={poseHud.squatCount}
-                        initial={{ scale: 1.35, color: "#2dd4bf" }}
-                        animate={{ scale: 1, color: "#a7f3d0" }}
-                        className="text-lg font-extrabold tabular-nums"
+                      <div className="text-[10px] text-muted-foreground uppercase">Duruş</div>
+                      <div
+                        className={cn(
+                          "text-sm font-extrabold mt-0.5",
+                          poseHud.postureStatus === "Dik"
+                            ? "text-teal-300"
+                            : poseHud.postureStatus === "Eğik"
+                            ? "text-amber-300"
+                            : "text-slate-400"
+                        )}
                       >
-                        {poseHud.squatCount}
-                      </motion.div>
+                        {poseHud.postureStatus}
+                      </div>
                     </div>
                     <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] p-2.5">
-                      <div className="text-[10px] text-muted-foreground uppercase">Kol Açma</div>
-                      <motion.div
-                        key={poseHud.jackCount}
-                        initial={{ scale: 1.35, color: "#38bdf8" }}
-                        animate={{ scale: 1, color: "#bae6fd" }}
-                        className="text-lg font-extrabold tabular-nums"
-                      >
-                        {poseHud.jackCount}
-                      </motion.div>
-                    </div>
-                    <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] p-2.5">
-                      <div className="text-[10px] text-muted-foreground uppercase">Eğim</div>
-                      <div className="text-lg font-extrabold text-slate-200 tabular-nums">
+                      <div className="text-[10px] text-muted-foreground uppercase">Omuz Eğimi</div>
+                      <div className="text-base font-extrabold text-slate-200 tabular-nums">
                         {poseHud.tiltDeg >= 0 ? "+" : ""}
                         {poseHud.tiltDeg}°
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] p-2.5">
+                      <div className="text-[10px] text-muted-foreground uppercase">Aktivite</div>
+                      <div className="text-base font-extrabold text-cyan-300 tabular-nums">
+                        %{poseHud.activityPct}
                       </div>
                     </div>
                   </div>
