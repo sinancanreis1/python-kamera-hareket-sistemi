@@ -15,12 +15,44 @@ const FALLBACK_POSE_MODEL =
 const FALLBACK_GESTURE_MODEL =
   "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task";
 
-export const MODE_ORDER = ["all", "pose", "hand", "motion"];
+export const MODE_ORDER = ["all", "pose", "hand", "motion", "sport"];
 export const MODE_TITLES = {
   all: "Hepsi (Akıllı Mod)",
   pose: "Vücut Pozu",
   hand: "El Jestleri",
   motion: "Genel Hareket",
+  sport: "Spor & Egzersiz",
+};
+
+export const EXERCISES = {
+  biceps: {
+    id: "biceps",
+    label: "Kol Bükme (Biceps)",
+    short: "Biceps",
+    kcalPerRep: 0.25,
+    hint: "Dirsekleri sabit tutup kolunu omuzuna doğru bük ve aç",
+  },
+  press: {
+    id: "press",
+    label: "Omuz Presi",
+    short: "Omuz Presi",
+    kcalPerRep: 0.35,
+    hint: "İki elini omuz hizasından başının üstüne itip indir",
+  },
+  jack: {
+    id: "jack",
+    label: "Kol Açma (Jumping Jack)",
+    short: "Kol Açma",
+    kcalPerRep: 0.45,
+    hint: "İki kolunu baş üstüne kaldırıp yanlara indir",
+  },
+  squat: {
+    id: "squat",
+    label: "Squat (Çömelme)",
+    short: "Squat",
+    kcalPerRep: 0.55,
+    hint: "Tam vücut görünürken dizlerini büküp çömel ve kalk",
+  },
 };
 
 const POSE_CONNECTIONS = [
@@ -99,7 +131,22 @@ export class VisionEngine {
     this.cachedPose = { hud: null, world: null, drawLms: null, opacity: 0 };
     this.cachedHands = { hud: null, drawList: [], commandCandidate: null, commandAnchor: null };
     this.cachedMotion = { hud: null, box: null };
+    this.cachedSport = { hud: null, angleOverlay: null };
     this.frameCounter = 0;
+
+    this.sportState = {
+      exercise: "biceps",
+      stage: "ready", // "ready" | "active"
+      reps: 0,
+      totalReps: 0,
+      calories: 0,
+      targetReps: 12,
+      goalAnnounced: false,
+      startedAt: null,
+      feedback: "Egzersize başlamak için kameraya geçin",
+      currentAngle: null,
+      phasePct: 0,
+    };
 
     this.poseState = {
       rightWristX: [],
@@ -152,6 +199,28 @@ export class VisionEngine {
     this.cachedMotion.box = null;
   }
 
+  resetSport(exerciseId, targetReps) {
+    if (exerciseId && EXERCISES[exerciseId]) {
+      this.sportState.exercise = exerciseId;
+    }
+    if (targetReps) {
+      this.sportState.targetReps = targetReps;
+    }
+    this.sportState.stage = "ready";
+    this.sportState.reps = 0;
+    this.sportState.goalAnnounced = false;
+    this.sportState.startedAt = null;
+    this.sportState.currentAngle = null;
+    this.sportState.phasePct = 0;
+    this.sportState.feedback = EXERCISES[this.sportState.exercise].hint;
+  }
+
+  resetAllSport() {
+    this.sportState.totalReps = 0;
+    this.sportState.calories = 0;
+    this.resetSport(this.sportState.exercise, this.sportState.targetReps);
+  }
+
   resetCounters() {
     this.poseState.rightWristX = [];
     this.poseState.leftWristX = [];
@@ -162,6 +231,7 @@ export class VisionEngine {
     this.handState.trails["Sağ El"] = [];
     this.handState.trails["Sol El"] = [];
     this.handState.stickySwipes.clear();
+    this.resetAllSport();
   }
 
   async init(onProgress) {
@@ -252,8 +322,11 @@ export class VisionEngine {
     ctx.restore();
 
     // 2) Seçili modları çalıştır (genel hareketi 'all' modunda 2 karede bir çalıştırıp FPS'i koruyoruz)
-    if (mode === "all" || mode === "pose") {
+    if (mode === "all" || mode === "pose" || mode === "sport") {
       this._detectPose(videoEl, tsMs, nowSec, nowPerf, opts, callbacks);
+    }
+    if (mode === "sport") {
+      this._updateSport(w, h, nowPerf, opts, callbacks);
     }
     if (mode === "all" || mode === "hand") {
       this._detectHands(videoEl, tsMs, nowSec, nowPerf, w, h, opts, callbacks);
@@ -263,8 +336,12 @@ export class VisionEngine {
     }
 
     // 3) Hızlı toplu (batched) çizim — sıfır shadowBlur, sıfır lag!
-    if ((mode === "all" || mode === "pose") && showSkeleton && this.cachedPose.drawLms) {
+    if ((mode === "all" || mode === "pose" || mode === "sport") && showSkeleton && this.cachedPose.drawLms) {
       this._drawPoseFast(ctx, this.cachedPose.drawLms, this.cachedPose.opacity, w, h, mirror, zoom);
+    }
+
+    if (mode === "sport" && showSkeleton && this.cachedSport.angleOverlay) {
+      this._drawSportOverlay(ctx, this.cachedSport.angleOverlay);
     }
 
     if ((mode === "all" || mode === "hand") && showSkeleton) {
@@ -297,9 +374,10 @@ export class VisionEngine {
 
     return {
       pose: mode === "all" || mode === "pose" ? this.cachedPose.hud : null,
-      poseWorld: mode === "all" || mode === "pose" ? this.cachedPose.world : null,
+      poseWorld: mode === "all" || mode === "pose" || mode === "sport" ? this.cachedPose.world : null,
       hands: mode === "all" || mode === "hand" ? this.cachedHands.hud : null,
       motion: mode === "all" || mode === "motion" ? this.cachedMotion.hud : null,
+      sport: mode === "sport" ? this.cachedSport.hud : null,
     };
   }
 
@@ -955,6 +1033,249 @@ export class VisionEngine {
     ctx.fillStyle = "#ffb02e";
     ctx.font = "bold 13px Inter, Segoe UI, sans-serif";
     ctx.fillText("İZLEME ALANI (ROI)", rx + 8, Math.max(18, ry - 6));
+    ctx.restore();
+  }
+
+  _updateSport(w, h, nowPerf, opts, callbacks) {
+    const s = this.sportState;
+    const ex = EXERCISES[opts.sportExercise] || EXERCISES[s.exercise] || EXERCISES.biceps;
+    if (s.exercise !== ex.id) {
+      this.resetSport(ex.id, opts.sportTarget || s.targetReps);
+    }
+    if (opts.sportTarget && opts.sportTarget !== s.targetReps) {
+      s.targetReps = opts.sportTarget;
+      if (s.reps < s.targetReps) s.goalAnnounced = false;
+    }
+
+    const lms = this.cachedPose.drawLms;
+    const activePose = this.cachedPose.hud?.detected && lms;
+
+    if (!activePose) {
+      this.cachedSport = {
+        hud: {
+          exercise: ex.id,
+          label: ex.label,
+          reps: s.reps,
+          totalReps: s.totalReps,
+          targetReps: s.targetReps,
+          calories: Number(s.calories.toFixed(1)),
+          elapsedSec: s.startedAt ? Math.floor((nowPerf - s.startedAt) / 1000) : 0,
+          stage: "Bekleniyor",
+          feedback: "Egzersiz takibi için kameranın karşısına geçin",
+          angle: null,
+          phasePct: 0,
+        },
+        angleOverlay: null,
+      };
+      return;
+    }
+
+    if (!s.startedAt) s.startedAt = nowPerf;
+
+    let stageLabel = s.stage === "active" ? "Aktif Faz" : "Hazır";
+    let feedback = ex.hint;
+    let angleVal = null;
+    let phasePct = 0;
+    let overlay = null;
+    let repCompleted = false;
+
+    if (ex.id === "biceps") {
+      // Görünür olan kol(lar)ın dirsek açısını ölç (masa başında bile anında çalışır)
+      const arms = [];
+      for (const [shI, elI, wrI] of [[12, 14, 16], [11, 13, 15]]) {
+        const sh = lms[shI], el = lms[elI], wr = lms[wrI];
+        if (Math.min(sh.visibility, el.visibility, wr.visibility) > 0.45) {
+          arms.push({ angle: angleDeg(sh, el, wr), joint: el });
+        }
+      }
+      if (arms.length > 0) {
+        // En çok bükülen kolu takip et
+        arms.sort((a, b) => a.angle - b.angle);
+        const best = arms[0];
+        angleVal = Math.round(best.angle);
+        phasePct = Math.round(Math.max(0, Math.min(100, ((155 - best.angle) / 95) * 100)));
+        overlay = {
+          x: this.toScreenX(best.joint.x, w, opts.mirror, opts.zoom),
+          y: this.toScreenY(best.joint.y, h, opts.zoom),
+          text: `${angleVal}°`,
+          good: best.angle < 70,
+        };
+
+        if (best.angle < 68) {
+          s.stage = "active";
+          stageLabel = "Yukarı (Bükülü)";
+          feedback = "Harika! Şimdi kolunu yavaşça indir";
+        } else if (best.angle > 138 && s.stage === "active") {
+          s.stage = "ready";
+          repCompleted = true;
+          stageLabel = "Tamamlandı!";
+          feedback = "Süper tekrar! Devam et";
+        } else {
+          stageLabel = s.stage === "active" ? "Aşağı İndir" : "Yukarı Bük";
+          feedback = s.stage === "active" ? "Kolunu tam aç" : "Kolunu omzuna doğru bük";
+        }
+      } else {
+        feedback = "Omuz, dirsek ve bileğin kamerada görünmeli";
+      }
+    } else if (ex.id === "press") {
+      const rOk = Math.min(lms[12].visibility, lms[14].visibility, lms[16].visibility) > 0.45;
+      const lOk = Math.min(lms[11].visibility, lms[13].visibility, lms[15].visibility) > 0.45;
+      if (rOk && lOk) {
+        const rAng = angleDeg(lms[12], lms[14], lms[16]);
+        const lAng = angleDeg(lms[11], lms[13], lms[15]);
+        const avgAng = (rAng + lAng) * 0.5;
+        const wristsAbove = lms[16].y < lms[12].y - 0.08 && lms[15].y < lms[11].y - 0.08;
+        angleVal = Math.round(avgAng);
+        phasePct = Math.round(Math.max(0, Math.min(100, ((avgAng - 75) / 85) * 100)));
+        overlay = {
+          x: this.toScreenX((lms[14].x + lms[13].x) * 0.5, w, opts.mirror, opts.zoom),
+          y: this.toScreenY(Math.min(lms[14].y, lms[13].y) - 0.05, h, opts.zoom),
+          text: `${angleVal}°`,
+          good: wristsAbove && avgAng > 145,
+        };
+
+        if (wristsAbove && avgAng > 145) {
+          s.stage = "active";
+          stageLabel = "Tepe Noktası";
+          feedback = "Harika itiş! Omuz hizasına indir";
+        } else if (avgAng < 105 && s.stage === "active") {
+          s.stage = "ready";
+          repCompleted = true;
+          stageLabel = "Tamamlandı!";
+          feedback = "Çok iyi! Tekrar yukarı it";
+        } else {
+          stageLabel = s.stage === "active" ? "Aşağı İndir" : "Yukarı İt";
+          feedback = s.stage === "active" ? "Dirsekleri omuz hizasına indir" : "İki kolunu baş üstüne it";
+        }
+      } else {
+        feedback = "İki kolun da omuz hizasında görünmeli";
+      }
+    } else if (ex.id === "jack") {
+      const rOk = lms[16].visibility > 0.45 && lms[12].visibility > 0.45;
+      const lOk = lms[15].visibility > 0.45 && lms[11].visibility > 0.45;
+      if (rOk && lOk) {
+        const shW = Math.max(0.05, Math.hypot(lms[12].x - lms[11].x, lms[12].y - lms[11].y));
+        const shY = (lms[12].y + lms[11].y) * 0.5;
+        const wrY = (lms[16].y + lms[15].y) * 0.5;
+        const normHeight = Math.max(0, Math.min(1, (shY + 0.35 * shW - wrY) / (0.65 * shW)));
+        phasePct = Math.round(normHeight * 100);
+        const bothUp = lms[16].y < lms[12].y - 0.14 * shW && lms[15].y < lms[11].y - 0.14 * shW;
+        const bothDown = lms[16].y > lms[12].y + 0.32 * shW && lms[15].y > lms[11].y + 0.32 * shW;
+
+        if (bothUp) {
+          s.stage = "active";
+          stageLabel = "Kollar Yukarıda";
+          feedback = "Güzel! Kolları yanlara indir";
+        } else if (bothDown && s.stage === "active") {
+          s.stage = "ready";
+          repCompleted = true;
+          stageLabel = "Tamamlandı!";
+          feedback = "Harika tempo! Devam et";
+        } else {
+          stageLabel = s.stage === "active" ? "Kolları İndir" : "Kolları Kaldır";
+          feedback = s.stage === "active" ? "Kolları aşağı indir" : "İki kolunu yukarı kaldır";
+        }
+      } else {
+        feedback = "İki kolun da kadrajda görünmeli";
+      }
+    } else if (ex.id === "squat") {
+      const knees = [];
+      for (const [hI, kI, aI] of [[23, 25, 27], [24, 26, 28]]) {
+        const hip = lms[hI], knee = lms[kI], ankle = lms[aI];
+        if (Math.min(hip.visibility, knee.visibility, ankle.visibility) > 0.5) {
+          knees.push({ angle: angleDeg(hip, knee, ankle), joint: knee });
+        }
+      }
+      if (knees.length > 0) {
+        const avgAng = knees.reduce((acc, k) => acc + k.angle, 0) / knees.length;
+        angleVal = Math.round(avgAng);
+        phasePct = Math.round(Math.max(0, Math.min(100, ((165 - avgAng) / 65) * 100)));
+        overlay = {
+          x: this.toScreenX(knees[0].joint.x, w, opts.mirror, opts.zoom),
+          y: this.toScreenY(knees[0].joint.y, h, opts.zoom),
+          text: `${angleVal}°`,
+          good: avgAng < 118,
+        };
+
+        if (avgAng < 118) {
+          s.stage = "active";
+          stageLabel = "Çömelme";
+          feedback = "Derinlik çok iyi! Şimdi dik kalk";
+        } else if (avgAng > 155 && s.stage === "active") {
+          s.stage = "ready";
+          repCompleted = true;
+          stageLabel = "Tamamlandı!";
+          feedback = "Mükemmel squat! Devam et";
+        } else {
+          stageLabel = s.stage === "active" ? "Kalk" : "Çömel";
+          feedback = s.stage === "active" ? "Tam dik pozisyona kalk" : "Dizlerini büküp çömel";
+        }
+      } else {
+        feedback = "Squat için kalça, diz ve ayak bilekleri görünmeli";
+      }
+    }
+
+    if (repCompleted) {
+      s.reps += 1;
+      s.totalReps += 1;
+      s.calories += ex.kcalPerRep;
+      playTone(860, 0.1, "sine", 0.14);
+      callbacks.onEvent?.(`${ex.short} #${s.reps}`);
+
+      if (s.reps >= s.targetReps && !s.goalAnnounced) {
+        s.goalAnnounced = true;
+        feedback = "Hedef tamamlandı! Harika iş 🎉";
+        playTone(1046, 0.16, "triangle", 0.16);
+        speakTr("Hedef tamamlandı, tebrikler!", opts.voice);
+        callbacks.onSportGoal?.(ex.label, s.reps);
+      } else {
+        speakTr(`${s.reps}`, opts.voice);
+      }
+    }
+
+    s.currentAngle = angleVal;
+    s.phasePct = phasePct;
+    s.feedback = feedback;
+
+    this.cachedSport = {
+      hud: {
+        exercise: ex.id,
+        label: ex.label,
+        reps: s.reps,
+        totalReps: s.totalReps,
+        targetReps: s.targetReps,
+        calories: Number(s.calories.toFixed(1)),
+        elapsedSec: s.startedAt ? Math.floor((nowPerf - s.startedAt) / 1000) : 0,
+        stage: stageLabel,
+        feedback,
+        angle: angleVal,
+        phasePct,
+      },
+      angleOverlay: overlay,
+    };
+  }
+
+  _drawSportOverlay(ctx, ov) {
+    ctx.save();
+    const color = ov.good ? "#00ffb8" : "#ffb02e";
+    ctx.beginPath();
+    ctx.arc(ov.x, ov.y, 16, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    const bx = ov.x + 20;
+    const by = ov.y - 12;
+    ctx.fillStyle = "rgba(8, 14, 24, 0.85)";
+    ctx.fillRect(bx, by, 52, 24);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx, by, 52, 24);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 13px Inter, Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(ov.text, bx + 26, by + 16);
     ctx.restore();
   }
 }

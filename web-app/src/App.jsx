@@ -7,8 +7,10 @@ import {
   BellOff,
   Camera,
   Crosshair,
+  Dumbbell,
   Eye,
   EyeOff,
+  Flame,
   FlipHorizontal2,
   Hand,
   Maximize2,
@@ -34,7 +36,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ThreeBackdrop } from "@/components/ThreeBackdrop";
 import { ThreeSkeletonAvatar } from "@/components/ThreeSkeletonAvatar";
-import { MODE_ORDER, MODE_TITLES, VisionEngine } from "@/lib/visionEngine";
+import { EXERCISES, MODE_ORDER, MODE_TITLES, VisionEngine } from "@/lib/visionEngine";
 import { SMOOTHING_PRESETS } from "@/lib/smoothing";
 import { ensureAudioCtx, playShutterSound, playTone, speakTr } from "@/lib/audio";
 import { cn } from "@/lib/utils";
@@ -44,7 +46,14 @@ const TAB_META = [
   { id: "pose", label: "2: Vücut" },
   { id: "hand", label: "3: El Jestleri" },
   { id: "motion", label: "4: Genel Hareket" },
+  { id: "sport", label: "5: Spor" },
 ];
+
+function formatDuration(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
 
 export default function App() {
   // Lenis 1.3.27 akıcı sayfa kaydırma
@@ -113,6 +122,23 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [recDuration, setRecDuration] = useState("00:00");
 
+  // Spor Modu State
+  const [sportExercise, setSportExercise] = useState("biceps");
+  const [sportTarget, setSportTarget] = useState(12);
+  const [sportHud, setSportHud] = useState({
+    exercise: "biceps",
+    label: EXERCISES.biceps.label,
+    reps: 0,
+    totalReps: 0,
+    targetReps: 12,
+    calories: 0,
+    elapsedSec: 0,
+    stage: "Bekleniyor",
+    feedback: EXERCISES.biceps.hint,
+    angle: null,
+    phasePct: 0,
+  });
+
   // ROI Güvenlik Alanı
   const [roiDrawingMode, setRoiDrawingMode] = useState(false);
   const [roiRect, setRoiRect] = useState(null);
@@ -162,6 +188,8 @@ export default function App() {
     alarm,
     voice,
     roiRect,
+    sportExercise,
+    sportTarget,
   };
 
   const showToast = useCallback((msg) => {
@@ -420,6 +448,9 @@ export default function App() {
               showToast("Açık el jesti: Video kaydı başladı!");
             }
           },
+          onSportGoal: (exLabel, reps) => {
+            showToast(`🎉 ${exLabel}: ${reps} tekrar hedefi tamamlandı!`);
+          },
           onSwipeMode: (delta) => {
             setMode((prev) => {
               const next = MODE_ORDER[(MODE_ORDER.indexOf(prev) + delta + MODE_ORDER.length) % MODE_ORDER.length];
@@ -468,6 +499,7 @@ export default function App() {
             if (telemetry.pose) setPoseHud(telemetry.pose);
             if (telemetry.hands) setHandsHud(telemetry.hands);
             if (telemetry.motion) setMotionHud(telemetry.motion);
+            if (telemetry.sport) setSportHud(telemetry.sport);
           }
         };
 
@@ -508,6 +540,7 @@ export default function App() {
       else if (e.key === "2") setMode("pose");
       else if (e.key === "3") setMode("hand");
       else if (e.key === "4") setMode("motion");
+      else if (e.key === "5") setMode("sport");
       else if (e.key === "Tab") {
         e.preventDefault();
         setMode((prev) => MODE_ORDER[(MODE_ORDER.indexOf(prev) + 1) % MODE_ORDER.length]);
@@ -1069,6 +1102,196 @@ export default function App() {
               </Card>
             </motion.div>
 
+            {/* 2. SPOR MODU ÖZEL PANELİ (Sadece 5: Spor seçiliyken görünür) */}
+            {mode === "sport" ? (
+              <motion.div
+                key="sport-panel"
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.3 }}
+                className="flex flex-col gap-3.5"
+              >
+                <Card className="border-teal-400/25">
+                  <CardHeader>
+                    <CardTitle>
+                      <Dumbbell className="w-3.5 h-3.5" />
+                      Spor &amp; Egzersiz Koçu
+                    </CardTitle>
+                    <Badge variant={sportHud.reps >= sportTarget ? "active" : "warn"}>
+                      {sportHud.stage}
+                    </Badge>
+                  </CardHeader>
+                  <CardContent className="space-y-3.5">
+                    {/* Egzersiz Seçimi */}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {Object.values(EXERCISES).map((ex) => {
+                        const active = sportExercise === ex.id;
+                        return (
+                          <button
+                            key={ex.id}
+                            onClick={() => {
+                              setSportExercise(ex.id);
+                              engineRef.current?.resetSport(ex.id, sportTarget);
+                              setSportHud((prev) => ({
+                                ...prev,
+                                exercise: ex.id,
+                                label: ex.label,
+                                reps: 0,
+                                feedback: ex.hint,
+                                stage: "Hazır",
+                                angle: null,
+                                phasePct: 0,
+                              }));
+                              showToast(`Egzersiz: ${ex.label}`);
+                            }}
+                            className={cn(
+                              "rounded-xl px-2.5 py-2 text-left text-xs font-semibold border transition-all",
+                              active
+                                ? "bg-teal-400/18 border-teal-400/60 text-teal-200 shadow-[0_0_16px_-6px_rgba(45,212,191,0.7)]"
+                                : "bg-white/[0.03] border-white/10 text-slate-300 hover:border-white/25"
+                            )}
+                          >
+                            {ex.short}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Büyük Tekrar Sayacı + Hedef İlerleme */}
+                    <div className="rounded-2xl bg-gradient-to-br from-teal-500/15 via-slate-900/60 to-cyan-500/10 border border-teal-400/25 p-3.5">
+                      <div className="flex items-end justify-between">
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wider text-teal-300/80 font-semibold">
+                            {EXERCISES[sportExercise].label}
+                          </div>
+                          <div className="flex items-baseline gap-1.5 mt-0.5">
+                            <motion.span
+                              key={sportHud.reps}
+                              initial={{ scale: 1.35, color: "#2dd4bf" }}
+                              animate={{ scale: 1, color: "#ffffff" }}
+                              className="text-4xl font-black tabular-nums leading-none"
+                            >
+                              {sportHud.reps}
+                            </motion.span>
+                            <span className="text-sm font-semibold text-muted-foreground">
+                              / {sportTarget} tekrar
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          <div className="text-[10px] text-muted-foreground uppercase">Eklem Açısı</div>
+                          <div className="text-lg font-extrabold text-amber-300 tabular-nums">
+                            {sportHud.angle !== null ? `${sportHud.angle}°` : "--"}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Hedef İlerleme Barı */}
+                      <div className="mt-3 space-y-1">
+                        <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-teal-400 to-cyan-400 transition-[width] duration-200"
+                            style={{
+                              width: `${Math.min(100, Math.round((sportHud.reps / Math.max(1, sportTarget)) * 100))}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                          <span>Hareket Derinliği: %{sportHud.phasePct}</span>
+                          <span>
+                            Hedef:{" "}
+                            {[10, 12, 15, 20].map((tVal) => (
+                              <button
+                                key={tVal}
+                                onClick={() => {
+                                  setSportTarget(tVal);
+                                  engineRef.current?.resetSport(sportExercise, tVal);
+                                }}
+                                className={cn(
+                                  "ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold transition-colors",
+                                  sportTarget === tVal
+                                    ? "bg-teal-400 text-slate-950"
+                                    : "bg-white/[0.06] text-slate-300 hover:bg-white/15"
+                                )}
+                              >
+                                {tVal}
+                              </button>
+                            ))}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Canlı Form Yönlendirmesi */}
+                    <div className="rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-teal-100 font-medium">
+                      💡 {sportHud.feedback}
+                    </div>
+
+                    {/* Antrenman İstatistikleri */}
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] p-2.5">
+                        <div className="text-[10px] text-muted-foreground uppercase">Süre</div>
+                        <div className="text-sm font-extrabold text-slate-100 tabular-nums mt-0.5">
+                          {formatDuration(sportHud.elapsedSec)}
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] p-2.5">
+                        <div className="text-[10px] text-muted-foreground uppercase">Toplam</div>
+                        <div className="text-sm font-extrabold text-teal-300 tabular-nums mt-0.5">
+                          {sportHud.totalReps}
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-white/[0.04] border border-white/[0.07] p-2.5">
+                        <div className="text-[10px] text-muted-foreground uppercase flex items-center gap-1">
+                          <Flame className="w-3 h-3 text-amber-400" />
+                          Kalori
+                        </div>
+                        <div className="text-sm font-extrabold text-amber-300 tabular-nums mt-0.5">
+                          {sportHud.calories} kcal
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="flex-1"
+                        onClick={() => {
+                          engineRef.current?.resetSport(sportExercise, sportTarget);
+                          setSportHud((prev) => ({ ...prev, reps: 0, phasePct: 0, stage: "Hazır" }));
+                          showToast("Set sıfırlandı");
+                        }}
+                      >
+                        Seti Sıfırla
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="flex-1"
+                        onClick={() => {
+                          engineRef.current?.resetAllSport();
+                          setSportHud((prev) => ({
+                            ...prev,
+                            reps: 0,
+                            totalReps: 0,
+                            calories: 0,
+                            elapsedSec: 0,
+                            phasePct: 0,
+                            stage: "Hazır",
+                          }));
+                          showToast("Tüm antrenman sıfırlandı");
+                        }}
+                      >
+                        Antrenmanı Sıfırla
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              </motion.div>
+            ) : (
+              <>
             {/* 2. Vücut & Duruş Analizi Kartı */}
             <motion.div
               initial={{ opacity: 0, x: 16 }}
@@ -1213,6 +1436,8 @@ export default function App() {
                 </CardContent>
               </Card>
             </motion.div>
+              </>
+            )}
 
             {/* 5. Son Hareketler Günlüğü */}
             <motion.div
@@ -1269,7 +1494,7 @@ export default function App() {
             Güvenlik: Sıkı CSP + Sıfır Sunucu Görüntü Gönderimi • Tüm AI işlemleri cihazınızda yapılır.
           </span>
           <span className="hidden md:inline">
-            Kısayollar: [1-4 / Tab] Mod • [V] Kayıt • [S] Fotoğraf • [T] 3sn Çek • [M] Ayna • [C] Sıfırla • [R] Kalibre
+            Kısayollar: [1-5 / Tab] Mod • [V] Kayıt • [S] Fotoğraf • [T] 3sn Çek • [M] Ayna • [C] Sıfırla • [R] Kalibre
           </span>
         </footer>
       </div>
